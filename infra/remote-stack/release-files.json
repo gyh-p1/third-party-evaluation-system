@@ -71,7 +71,9 @@
     {"source": "packages/evaluation-core/evaluation_core/evidence_comparator.py", "destination": "payload/shared/evaluation_core/evidence_comparator.py"},
     {"source": "packages/evaluation-core/evaluation_core/functional_assessment.py", "destination": "payload/shared/evaluation_core/functional_assessment.py"},
     {"source": "packages/evaluation-core/evaluation_core/input_profile_builder.py", "destination": "payload/shared/evaluation_core/input_profile_builder.py"},
+    {"source": "packages/evaluation-core/evaluation_core/isolation.py", "destination": "payload/shared/evaluation_core/isolation.py"},
     {"source": "packages/evaluation-core/evaluation_core/report_builder.py", "destination": "payload/shared/evaluation_core/report_builder.py"},
+    {"source": "packages/evaluation-core/evaluation_core/submission_admission.py", "destination": "payload/shared/evaluation_core/submission_admission.py"},
 
     {"source": "packages/evaluation-contracts/agent-run-request.schema.json", "destination": "contracts/evaluation/agent-run-request.schema.json"},
     {"source": "packages/evaluation-contracts/agent-run-request-1.1.schema.json", "destination": "contracts/evaluation/agent-run-request-1.1.schema.json"},

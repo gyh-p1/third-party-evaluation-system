@@ -39,7 +39,7 @@
 | `infra/remote-stack` | 22 | 原生安装/卸载/验证 + 发布清单 + 依赖锁 + 冒烟脚本 |
 | `packages/evaluation-core` | 20 | 证据、比较、报告、契约清单实现 |
 
-构成：`release-files.json` 的 **88 项发布代码** + 运行时必需项（`configs/*.yaml`、两个 `requirements-*.lock`、`release-files.json` 自身、冒烟脚本）+ 各组 `tests/`、`fixtures/`、README。
+构成：`release-files.json` 的 **90 项发布代码**（原始剥离 88 项 + stage3 新增 `evaluation_core/isolation.py`、`evaluation_core/submission_admission.py`）+ 运行时必需项（`configs/*.yaml`、两个 `requirements-*.lock`、`release-files.json` 自身、冒烟脚本）+ 各组 `tests/`、`fixtures/`、README。
 
 ### 3.1 为什么多于 88 项
 
