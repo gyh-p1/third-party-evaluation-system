@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-diagnostic-result",
+  "caseId": "safe-contract-case",
+  "attemptNumber": 1,
+  "functionallyEligible": false,
+  "capabilities": [
+    {
+      "capabilityId": "structured-output",
+      "status": "not-observed",
+      "critical": true,
+      "weight": 100,
+      "earned": null,
+      "evidenceRefs": [],
+      "summary": "No output evidence was supplied to this contract-only fixture."
+    }
+  ],
+  "defects": [
+    {
+      "failureOwner": "evidence",
+      "defectKind": "missing-evidence",
+      "capabilityId": "structured-output",
+      "evidenceRefs": [],
+      "summary": "The fixture intentionally contains no dynamic evidence.",
+      "recommendedTarget": null
+    }
+  ],
+  "score": {"earned": null, "possible": 0, "coverage": 0, "normalized": null}
+}

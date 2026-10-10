@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-agent-run-request",
+  "jobId": "eval-safe-contract",
+  "caseId": "safe-contract-fixture",
+  "runRole": "source",
+  "manifest": {
+    "runCommand": ["python", "main.py"],
+    "timeoutSeconds": 30
+  },
+  "files": [
+    {
+      "path": "main.py",
+      "contentBase64": "cHJpbnQoJ29rJyk="
+    }
+  ],
+  "inputProfile": {
+    "schemaVersion": "1.0",
+    "kind": "codeconvert-input-profile",
+    "profileId": "safe-contract-fixture",
+    "argv": [],
+    "stdin": null,
+    "environment": {},
+    "workingDirectory": "workspace",
+    "timeoutSeconds": 30,
+    "fixtures": [],
+    "observationPolicy": {},
+    "comparisonPolicy": {}
+  },
+  "baselineReference": {
+    "schemaVersion": "1.0",
+    "kind": "codeconvert-baseline-reference",
+    "artifactHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "inputProfileHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "artifactLanguage": "python",
+    "os": "windows",
+    "arch": "x64",
+    "snapshot": "safe-test-snapshot",
+    "toolchainFingerprint": {},
+    "collectorVersion": "1.0.0",
+    "agentVersion": "0.3.0"
+  },
+  "runtime": {
+    "os": "windows",
+    "arch": "x64",
+    "snapshot": "safe-test-snapshot",
+    "selectedRunner": "windows-vm-agent-x64"
+  }
+}

@@ -1,0 +1,24 @@
+[Unit]
+Description=CodeConvert Remote VM Agent
+After=network.target
+
+[Service]
+Type=simple
+User=d9lab
+Group=d9lab
+WorkingDirectory=/opt/codeconvert/agent/current
+Environment=VM_AGENT_CONFIG=/etc/codeconvert/agent.yaml
+Environment=HOME=/var/lib/codeconvert-agent
+Environment=XDG_CACHE_HOME=/var/lib/codeconvert-agent/cache
+Environment=GOCACHE=/var/lib/codeconvert-agent/cache/go-build
+ExecStart=/opt/codeconvert/agent/current/venv/bin/python -m vm_agent.serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/codeconvert-agent /var/log/codeconvert-agent
+
+[Install]
+WantedBy=multi-user.target

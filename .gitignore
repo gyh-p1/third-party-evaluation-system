@@ -1,0 +1,31 @@
+# Python 缓存与字节码
+__pycache__/
+*.py[cod]
+
+# 虚拟环境
+.venv/
+venv/
+
+# 运行状态与本地产物（不追踪）
+.codeconvert-state/
+remote-host-controller-jobs/
+vm-agent-workspaces/
+out/
+logs/
+
+# 离线发布依赖缓存与交付物（构建产物，由 tools/release 生成）
+.release-deps/
+dist/
+infra/remote-stack/windows-x64/
+infra/remote-stack/linux-x64/
+infra/remote-stack/macos-x64/
+
+# 本次剥离时的旧占位内容备份（确认后删除）
+.migration-backup/
+
+# 本地工具与编辑器噪声
+.cline/
+.claude/
+.pytest_cache/
+.DS_Store
+Thumbs.db

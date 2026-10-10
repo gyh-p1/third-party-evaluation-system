@@ -1,0 +1,12 @@
+{
+  "profileVersion": "1.0",
+  "criticalCapabilities": [
+    {
+      "capabilityId": "structured-output",
+      "weight": 100,
+      "evidenceDimensions": ["output"],
+      "pathPrefixes": ["observations.output"],
+      "critical": true
+    }
+  ]
+}

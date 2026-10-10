@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/diagnostic-result.schema.json",
+  "title": "CodeConvert Diagnostic Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "caseId", "attemptNumber", "functionallyEligible", "capabilities", "defects", "score"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "kind": {"const": "codeconvert-diagnostic-result"},
+    "caseId": {"type": "string", "minLength": 1},
+    "attemptNumber": {"type": "integer", "minimum": 1},
+    "functionallyEligible": {"type": "boolean"},
+    "capabilities": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/capabilityResult"}},
+    "defects": {"type": "array", "items": {"$ref": "#/$defs/defect"}},
+    "score": {"$ref": "#/$defs/score"}
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "properties": {"status": {"enum": ["not-observed", "not-applicable"]}},
+              "required": ["status"]
+            }
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "properties": {
+          "score": {
+            "properties": {
+              "earned": {"const": null},
+              "possible": {"const": 0},
+              "coverage": {"const": 0},
+              "normalized": {"const": null}
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "capabilityStatus": {"enum": ["matched", "semantic-pass", "partial", "mismatched", "not-observed", "not-applicable", "blocked"]},
+    "capabilityResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capabilityId", "status", "critical", "weight", "earned", "evidenceRefs", "summary"],
+      "properties": {
+        "capabilityId": {"type": "string", "minLength": 1},
+        "status": {"$ref": "#/$defs/capabilityStatus"},
+        "critical": {"type": "boolean"},
+        "weight": {"type": "integer", "minimum": 1, "maximum": 100},
+        "earned": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "evidenceRefs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"enum": ["not-observed", "not-applicable"]}}, "required": ["status"]},
+          "then": {"properties": {"earned": {"type": "null"}}}
+        }
+      ]
+    },
+    "defect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["failureOwner", "defectKind", "capabilityId", "evidenceRefs", "summary", "recommendedTarget"],
+      "properties": {
+        "failureOwner": {"type": "string", "minLength": 1},
+        "defectKind": {"enum": ["syntax-generation", "dependency-mapping", "entrypoint-mapping", "api-mapping", "platform-semantics", "control-flow-loss", "data-shape-loss", "error-path-loss", "output-mismatch", "filesystem-mismatch", "process-mismatch", "registry-mismatch", "network-mismatch", "missing-fixture", "missing-evidence", "runner-unavailable", "comparison-rule", "artifact-contract"]},
+        "capabilityId": {"type": "string", "minLength": 1},
+        "evidenceRefs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "summary": {"type": "string", "minLength": 1},
+        "recommendedTarget": {"type": ["string", "null"], "minLength": 1}
+      }
+    },
+    "score": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["earned", "possible", "coverage", "normalized"],
+      "properties": {
+        "earned": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "possible": {"type": "number", "minimum": 0, "maximum": 100},
+        "coverage": {"type": "number", "minimum": 0, "maximum": 1},
+        "normalized": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+      }
+    }
+  }
+}

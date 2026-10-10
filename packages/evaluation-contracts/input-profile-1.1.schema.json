@@ -1,0 +1,302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/input-profile-1.1.schema.json",
+  "title": "CodeConvert InputProfile 1.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "profileId",
+    "argv",
+    "stdin",
+    "environment",
+    "workingDirectory",
+    "timeoutSeconds",
+    "fixtures",
+    "observationPolicy",
+    "comparisonPolicy",
+    "functionalProfile"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.1"
+    },
+    "kind": {
+      "const": "codeconvert-input-profile"
+    },
+    "profileId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "argv": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 128
+    },
+    "stdin": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "environment": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "maxProperties": 128
+    },
+    "workingDirectory": {
+      "$ref": "#/$defs/relativePath"
+    },
+    "timeoutSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 900
+    },
+    "fixtures": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fixture"
+      },
+      "maxItems": 1024
+    },
+    "observationPolicy": {
+      "$ref": "#/$defs/observationPolicy"
+    },
+    "comparisonPolicy": {
+      "$ref": "#/$defs/comparisonPolicy"
+    },
+    "functionalProfile": {
+      "$ref": "https://codeconvert.local/contracts/evaluation/functional-profile.schema.json"
+    }
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![A-Za-z]:[\\\\/])(?![\\\\/])(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$)).+$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relativePath",
+        "contentDigest",
+        "sizeBytes",
+        "mediaType",
+        "sourceArtifactRef"
+      ],
+      "properties": {
+        "relativePath": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "contentDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceArtifactRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "observationPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "output",
+              "filesystem",
+              "processes",
+              "registry",
+              "network"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "filesystemInclude": {
+          "$ref": "#/$defs/stringList"
+        },
+        "filesystemExclude": {
+          "$ref": "#/$defs/stringList"
+        },
+        "registry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keys": {
+              "$ref": "#/$defs/stringList"
+            },
+            "includeSubKeys": {
+              "type": "boolean"
+            },
+            "maxDepth": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "maxKeys": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "maxValueBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            }
+          }
+        },
+        "networkMode": {
+          "enum": [
+            "blocked",
+            "controlled-stub"
+          ]
+        }
+      }
+    },
+    "comparisonPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stdoutMode": {
+              "enum": [
+                "exact",
+                "normalized-text",
+                "json-structural"
+              ]
+            },
+            "stderrMode": {
+              "enum": [
+                "exact",
+                "normalized-text",
+                "json-structural"
+              ]
+            },
+            "ignoredJsonPaths": {
+              "$ref": "#/$defs/stringList"
+            }
+          }
+        },
+        "filesystem": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "include": {
+              "$ref": "#/$defs/stringList"
+            },
+            "exclude": {
+              "$ref": "#/$defs/stringList"
+            },
+            "contentMode": {
+              "enum": [
+                "metadata",
+                "digest",
+                "structured"
+              ]
+            },
+            "ordering": {
+              "enum": [
+                "strict",
+                "ignored"
+              ]
+            }
+          }
+        },
+        "processes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "commandLineMode": {
+              "enum": [
+                "exact",
+                "normalized"
+              ]
+            },
+            "ordering": {
+              "enum": [
+                "strict",
+                "causal",
+                "ignored"
+              ]
+            }
+          }
+        },
+        "registry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "valueMode": {
+              "enum": [
+                "type-only",
+                "digest",
+                "structured"
+              ]
+            },
+            "ordering": {
+              "enum": [
+                "strict",
+                "ignored"
+              ]
+            }
+          }
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "payloadMode": {
+              "enum": [
+                "metadata",
+                "digest",
+                "structured"
+              ]
+            },
+            "ordering": {
+              "enum": [
+                "strict",
+                "causal",
+                "ignored"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

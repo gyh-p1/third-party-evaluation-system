@@ -1,0 +1,33 @@
+server:
+  host: "0.0.0.0"
+  port: 8443
+
+storage:
+  jobs_dir: "../../../../.codeconvert-state/jobs"
+
+security:
+  enable_token: false
+  token: "change-me"
+
+runner:
+  mode: "agent"
+
+vm:
+  provider: "vmware-workstation"
+  profiles_path: "vm_profiles.yaml"
+  startup_prepare: true
+  cleanup_attempts: 3
+  cleanup_retry_seconds: 5
+  vmrun_path: "C:\\Program Files (x86)\\VMware\\VMware Workstation\\vmrun.exe"
+  vmrun_password_env: "CODECONVERT_VMWARE_PASSWORD"
+
+timeouts:
+  vm_start_seconds: 180
+  agent_ready_seconds: 300
+  agent_poll_seconds: 2
+  agent_request_seconds: 300
+  build_seconds: 60
+  run_seconds: 20
+  total_job_seconds: 300
+  controller_poll_seconds: 2
+  controller_job_timeout_seconds: 1800

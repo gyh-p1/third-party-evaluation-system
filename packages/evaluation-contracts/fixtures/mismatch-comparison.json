@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-comparison-result",
+  "sourceBundleId": "evb-safe-source",
+  "targetBundleId": "evb-safe-target",
+  "behaviorVerdict": "mismatched",
+  "verdictReason": "The target exit code did not preserve the source error path.",
+  "dimensions": {
+    "output": {
+      "status": "mismatched",
+      "applicable": true,
+      "observed": true,
+      "diffs": [
+        {
+          "path": "execution.exitCode",
+          "kind": "changed",
+          "criticality": "critical",
+          "sourceValueSummary": "7",
+          "targetValueSummary": "0",
+          "rule": "exact-exit-code",
+          "evidenceRefs": ["evb-safe-source#/execution/exitCode", "evb-safe-target#/execution/exitCode"]
+        }
+      ]
+    },
+    "filesystem": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []},
+    "processes": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []},
+    "registry": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []},
+    "network": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []}
+  }
+}

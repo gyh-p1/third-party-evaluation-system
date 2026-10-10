@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/enums.schema.json",
+  "title": "CodeConvert Evaluation Enums",
+  "$defs": {
+    "codeVerdict": {
+      "type": "string",
+      "enum": ["passed", "semantic_pass", "limited-pass", "failed", "inconclusive"]
+    },
+    "behaviorVerdict": {
+      "type": "string",
+      "enum": ["matched", "semantic_pass", "partial", "mismatched", "inconclusive"]
+    },
+    "environmentStatus": {
+      "type": "string",
+      "enum": ["clean", "contaminated", "unavailable"]
+    },
+    "runnerStateAfter": {
+      "type": "string",
+      "enum": ["READY", "QUARANTINED", "PREPARING", "CLEANING", "BUSY"]
+    },
+    "jobStatus": {
+      "type": "string",
+      "enum": [
+        "QUEUED",
+        "RUNNING",
+        "BUILDING",
+        "EXECUTING",
+        "COLLECTING",
+        "COMPLETED",
+        "FAILED_COMPILE",
+        "FAILED_RUNTIME",
+        "TIMEOUT",
+        "INFRA_ERROR"
+      ]
+    },
+    "jobPhase": {
+      "type": "string",
+      "enum": [
+        "QUEUED",
+        "PREPARING_SOURCE",
+        "BUILDING_SOURCE",
+        "RUNNING_SOURCE",
+        "COLLECTING_SOURCE",
+        "RESTORING_TARGET",
+        "PREPARING_TARGET",
+        "BUILDING_TARGET",
+        "RUNNING_TARGET",
+        "COLLECTING_TARGET",
+        "COMPARING",
+        "CLEANING",
+        "FINISHED"
+      ]
+    },
+    "executionStatus": {
+      "type": "string",
+      "enum": ["completed", "timed-out", "launch-failed", "blocked", "unavailable"]
+    },
+    "runRole": {
+      "type": "string",
+      "enum": ["source", "target"]
+    },
+    "observationStatus": {
+      "type": "string",
+      "enum": ["observed", "not-observed", "not-applicable", "blocked"]
+    },
+    "dimensionStatus": {
+      "type": "string",
+      "enum": [
+        "matched",
+        "semantic-match",
+        "partial",
+        "mismatched",
+        "inconclusive",
+        "not-applicable"
+      ]
+    }
+  }
+}

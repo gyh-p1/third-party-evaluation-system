@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/evidence-bundle.schema.json",
+  "title": "CodeConvert EvidenceBundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "bundleId",
+    "jobId",
+    "caseId",
+    "runRole",
+    "inputProfileHash",
+    "baselineReference",
+    "runtime",
+    "build",
+    "execution",
+    "observations",
+    "coverage",
+    "collectorDiagnostics",
+    "createdAt"
+  ],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "kind": {"const": "codeconvert-evidence-bundle"},
+    "bundleId": {"type": "string", "minLength": 1},
+    "jobId": {"type": "string", "minLength": 1},
+    "caseId": {"type": "string", "minLength": 1},
+    "runRole": {
+      "$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/runRole"
+    },
+    "inputProfileHash": {"$ref": "#/$defs/digest"},
+    "baselineReference": {
+      "$ref": "https://codeconvert.local/contracts/evaluation/baseline-reference.schema.json"
+    },
+    "runtime": {"$ref": "#/$defs/runtime"},
+    "build": {"$ref": "#/$defs/build"},
+    "execution": {"$ref": "#/$defs/execution"},
+    "observations": {"$ref": "#/$defs/observations"},
+    "coverage": {"$ref": "#/$defs/coverage"},
+    "collectorDiagnostics": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/diagnostic"}
+    },
+    "createdAt": {"type": "string", "format": "date-time"}
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "arch", "snapshot", "selectedRunner", "agentVersion", "workspaceRef"],
+      "properties": {
+        "os": {"enum": ["windows", "linux", "macos"]},
+        "arch": {"enum": ["x64", "x86", "arm64", "arm", "mips"]},
+        "snapshot": {"type": "string", "minLength": 1},
+        "selectedRunner": {"type": "string", "minLength": 1},
+        "agentVersion": {"type": "string", "minLength": 1},
+        "workspaceRef": {"type": "string", "minLength": 1}
+      }
+    },
+    "streamEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rawArtifactRef",
+        "normalizedText",
+        "structuredValue",
+        "digest",
+        "sizeBytes",
+        "truncated",
+        "encoding"
+      ],
+      "properties": {
+        "rawArtifactRef": {"type": ["string", "null"]},
+        "normalizedText": {"type": "string"},
+        "structuredValue": {},
+        "digest": {"$ref": "#/$defs/digest"},
+        "sizeBytes": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"},
+        "encoding": {"type": "string", "minLength": 1}
+      }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "exitCode", "durationMs", "stdout", "stderr"],
+      "properties": {
+        "status": {"enum": ["completed", "failed", "skipped", "unavailable"]},
+        "exitCode": {"type": ["integer", "null"]},
+        "durationMs": {"type": "integer", "minimum": 0},
+        "stdout": {"$ref": "#/$defs/streamEvidence"},
+        "stderr": {"$ref": "#/$defs/streamEvidence"}
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "exitCode", "durationMs", "timedOut", "stdout", "stderr"],
+      "properties": {
+        "status": {
+          "$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/executionStatus"
+        },
+        "exitCode": {"type": ["integer", "null"]},
+        "durationMs": {"type": "integer", "minimum": 0},
+        "timedOut": {"type": "boolean"},
+        "stdout": {"$ref": "#/$defs/streamEvidence"},
+        "stderr": {"$ref": "#/$defs/streamEvidence"}
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventType", "sequence", "timestampOffsetMs", "data"],
+      "properties": {
+        "eventType": {"type": "string", "minLength": 1},
+        "sequence": {"type": "integer", "minimum": 0},
+        "timestampOffsetMs": {"type": "integer", "minimum": 0},
+        "data": {"type": "object"}
+      }
+    },
+    "observationDimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "events", "limitations"],
+      "properties": {
+        "status": {
+          "$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/observationStatus"
+        },
+        "events": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/event"}
+        },
+        "limitations": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "observations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output", "filesystem", "processes", "registry", "network"],
+      "properties": {
+        "output": {"$ref": "#/$defs/observationDimension"},
+        "filesystem": {"$ref": "#/$defs/observationDimension"},
+        "processes": {"$ref": "#/$defs/observationDimension"},
+        "registry": {"$ref": "#/$defs/observationDimension"},
+        "network": {"$ref": "#/$defs/observationDimension"}
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimensions"],
+      "properties": {
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["output", "filesystem", "processes", "registry", "network"],
+          "properties": {
+            "output": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/observationStatus"},
+            "filesystem": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/observationStatus"},
+            "processes": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/observationStatus"},
+            "registry": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/observationStatus"},
+            "network": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/observationStatus"}
+          }
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "dimension", "message"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1},
+        "severity": {"enum": ["info", "warning", "error"]},
+        "dimension": {
+          "type": ["string", "null"],
+          "enum": ["output", "filesystem", "processes", "registry", "network", null]
+        },
+        "message": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

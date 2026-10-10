@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/schemas/release-manifest-1.0.schema.json",
+  "title": "CodeConvert Remote Stack Release Manifest 1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "releaseVersion",
+    "createdAt",
+    "contractSetHash",
+    "pythonCompatibility",
+    "targetPlatforms",
+    "roleEntrypoints",
+    "files",
+    "wheelhouses",
+    "windowsRuntime",
+    "manifestHash"
+  ],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "releaseVersion": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$"},
+    "createdAt": {"type": "string", "format": "date-time"},
+    "contractSetHash": {"$ref": "#/$defs/sha256"},
+    "pythonCompatibility": {"const": ">=3.11,<3.13"},
+    "targetPlatforms": {
+      "type": "array",
+      "prefixItems": [{"const": "windows-x64"}, {"const": "linux-x64"}, {"const": "macos-x64"}],
+      "items": false,
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "roleEntrypoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["controller", "agentWindows", "agentLinux", "agentMacos"],
+      "properties": {
+        "controller": {"const": "install-controller.ps1"},
+        "agentWindows": {"const": "install-agent-windows.ps1"},
+        "agentLinux": {"const": "install-agent-linux.sh"},
+        "agentMacos": {"const": "install-agent-macos.sh"}
+      }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/file"}
+    },
+    "wheelhouses": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["controller-windows-x64", "agent-windows-x64", "agent-linux-x64", "agent-macos-x64"],
+      "properties": {
+        "controller-windows-x64": {"$ref": "#/$defs/wheelhouse"},
+        "agent-windows-x64": {"$ref": "#/$defs/wheelhouse"},
+        "agent-linux-x64": {"$ref": "#/$defs/wheelhouse"},
+        "agent-macos-x64": {"$ref": "#/$defs/wheelhouse"}
+      }
+    },
+    "windowsRuntime": {
+      "allOf": [
+        {"$ref": "#/$defs/file"},
+        {"type": "object", "properties": {"path": {"const": "dependencies/windows-x64/python-runtime.zip"}}}
+      ]
+    },
+    "manifestHash": {"$ref": "#/$defs/sha256"}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "relativePath": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"},
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "size"],
+      "properties": {
+        "path": {"$ref": "#/$defs/relativePath"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "size": {"type": "integer", "minimum": 0}
+      }
+    },
+    "wheelhouse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "lockPath", "sha256", "fileCount"],
+      "properties": {
+        "path": {"$ref": "#/$defs/relativePath"},
+        "lockPath": {"$ref": "#/$defs/relativePath"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "fileCount": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}

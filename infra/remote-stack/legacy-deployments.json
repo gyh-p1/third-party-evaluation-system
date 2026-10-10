@@ -1,0 +1,83 @@
+{
+  "schemaVersion": "1.0",
+  "product": "codeconvert-remote-stack",
+  "fingerprintFiles": [
+    ".codeconvert-deployment.json",
+    "install-receipt.json"
+  ],
+  "roles": {
+    "controller": {
+      "allowedRoots": [
+        "D:\\CodeConvertRemote"
+      ],
+      "knownCandidates": [
+        "D:\\CodeConvertRemote\\controller",
+        "D:\\CodeConvertRemote\\controller-rc1-20260713-r7",
+        "D:\\CodeConvertRemote\\controller-rc1-20260714-r8",
+        "D:\\CodeConvertRemote\\controller-rc1-20260714-r9"
+      ],
+      "legacySignatures": [
+        {
+          "path": "D:\\CodeConvertRemote\\controller-rc1-20260713-r7",
+          "releaseVersion": "legacy-r7",
+          "requiredDirectories": ["remote_host_controller", "codeconvert_inspect_ext", "contracts"],
+          "requiredFiles": ["pyproject.toml"]
+        },
+        {
+          "path": "D:\\CodeConvertRemote\\controller-rc1-20260714-r8",
+          "releaseVersion": "legacy-r8",
+          "requiredDirectories": ["remote_host_controller", "codeconvert_inspect_ext", "contracts"],
+          "requiredFiles": ["pyproject.toml"]
+        },
+        {
+          "path": "D:\\CodeConvertRemote\\controller-rc1-20260714-r9",
+          "releaseVersion": "legacy-r9",
+          "requiredDirectories": ["remote_host_controller", "codeconvert_inspect_ext", "contracts"],
+          "requiredFiles": ["pyproject.toml"]
+        }
+      ]
+    },
+    "agent-windows": {
+      "allowedRoots": [
+        "C:\\CodeConvertRemote",
+        "C:\\Users\\zj213"
+      ],
+      "knownCandidates": [
+        "C:\\Users\\zj213\\agent"
+      ],
+      "legacySignatures": [
+        {
+          "path": "C:\\Users\\zj213\\agent",
+          "releaseVersion": "legacy-agent-windows",
+          "requiredDirectories": ["vm_agent", "codeconvert_inspect_ext", "contracts"],
+          "requiredFiles": ["pyproject.toml"]
+        }
+      ]
+    },
+    "agent-linux": {
+      "allowedRoots": [
+        "/home/d9lab",
+        "/opt/codeconvert"
+      ],
+      "knownCandidates": [
+        "/home/d9lab/codeconvert-agent"
+      ],
+      "legacySignatures": [
+        {
+          "path": "/home/d9lab/codeconvert-agent",
+          "releaseVersion": "legacy-agent-linux",
+          "requiredDirectories": ["vm_agent", "codeconvert_inspect_ext", "contracts", ".venv"],
+          "requiredFiles": ["codeconvert-vm-agent.service", "linux_agent_runtime_selfcheck.py", "agent.yaml"],
+          "entryOverrides": [
+            {"path": "linux-wheelhouse", "kind": "directory", "ownership": "owned-runtime"},
+            {"path": "linux_agent_runtime_selfcheck.py", "kind": "file", "ownership": "owned-program"},
+            {"path": "agent.yaml", "kind": "file", "ownership": "owned-program"},
+            {"path": "agent.yaml.pre-8lang-20260714", "kind": "file", "ownership": "owned-program"},
+            {"path": "agent.log", "kind": "file", "ownership": "owned-program"},
+            {"path": "=2.9,", "kind": "file", "ownership": "owned-program"}
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-functional-assessment",
+  "jobId": "eval-safe-contract",
+  "caseId": "safe-contract-fixture",
+  "profileId": "safe-output-v1",
+  "profileHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "inputProfileHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "sourceBundleId": "evb-safe-source",
+  "targetBundleId": "evb-safe-target",
+  "obligations": [
+    {
+      "obligationId": "normal-output",
+      "critical": true,
+      "status": "PASS",
+      "reasonCode": "matched",
+      "evidenceRefs": ["source/execution/stdout", "target/execution/stdout"]
+    }
+  ],
+  "summary": {
+    "criticalCount": 1,
+    "passCount": 1,
+    "failCount": 0,
+    "inconclusiveCount": 0,
+    "caseStatus": "PASS"
+  }
+}

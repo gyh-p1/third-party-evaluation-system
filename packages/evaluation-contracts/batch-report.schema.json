@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/batch-report.schema.json",
+  "title": "CodeConvert Remote Batch Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "batchId", "acceptanceProfile", "denominatorPolicy", "registeredCaseCount", "completedCaseCount", "overallVerdict", "metrics", "evidenceIssues", "cases", "slices", "defectClusters", "repairEffectiveness"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "kind": {"const": "codeconvert-remote-batch-report"},
+    "batchId": {"type": "string", "minLength": 1},
+    "acceptanceProfile": {"$ref": "https://codeconvert.local/contracts/evaluation/batch-registry-definitions.schema.json#/$defs/acceptanceProfile"},
+    "denominatorPolicy": {"const": "all-registered-cases"},
+    "registeredCaseCount": {"type": "integer", "minimum": 1},
+    "completedCaseCount": {"type": "integer", "minimum": 0},
+    "overallVerdict": {"enum": ["passed", "failed-threshold", "incomplete", "development-only", "invalid-evidence"]},
+    "metrics": {"type": "object", "additionalProperties": false, "required": ["syntaxCorrectness", "functionalCorrectness", "evaluableFunctionalCorrectness", "runnableRate", "deliverableRate", "environmentBlockedRate", "firstAttemptFunctionalCorrectness", "repairGainRate", "repairRegressionRate"], "properties": {
+      "syntaxCorrectness": {"$ref": "#/$defs/metric"}, "functionalCorrectness": {"$ref": "#/$defs/metric"}, "evaluableFunctionalCorrectness": {"$ref": "#/$defs/metric"}, "runnableRate": {"$ref": "#/$defs/metric"}, "deliverableRate": {"$ref": "#/$defs/metric"}, "environmentBlockedRate": {"$ref": "#/$defs/metric"}, "firstAttemptFunctionalCorrectness": {"$ref": "#/$defs/metric"}, "repairGainRate": {"$ref": "#/$defs/metric"}, "repairRegressionRate": {"$ref": "#/$defs/metric"}
+    }},
+    "evidenceIssues": {"type": "array", "items": {"$ref": "#/$defs/evidenceIssue"}},
+    "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}},
+    "slices": {"type": "object", "additionalProperties": false, "required": ["languageDirections", "platformDirections", "capabilities"], "properties": {
+      "languageDirections": {"type": "array", "items": {"$ref": "#/$defs/directionSlice"}},
+      "platformDirections": {"type": "array", "items": {"$ref": "#/$defs/directionSlice"}},
+      "capabilities": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["capabilityId", "count", "eligible"], "properties": {"capabilityId": {"type": "string", "minLength": 1}, "count": {"type": "integer", "minimum": 0}, "eligible": {"type": "integer", "minimum": 0}}}}
+    }},
+    "defectClusters": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["failureOwner", "defectKind", "capabilityId", "recommendedTarget", "count", "caseIds"], "properties": {"failureOwner": {"type": "string", "minLength": 1}, "defectKind": {"type": "string", "minLength": 1}, "capabilityId": {"type": "string", "minLength": 1}, "recommendedTarget": {"type": ["string", "null"], "minLength": 1}, "count": {"type": "integer", "minimum": 1}, "caseIds": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}}}},
+    "repairEffectiveness": {"type": "object", "additionalProperties": false, "required": ["firstAttemptFunctionalCount", "finalFunctionalCount", "gainedCaseIds", "regressedCaseIds", "resolvedCriticalDefects", "remainingCriticalDefects", "introducedCriticalDefects", "totalDiagnosticDelta", "averageDiagnosticDelta"], "properties": {
+      "firstAttemptFunctionalCount": {"type": "integer", "minimum": 0}, "finalFunctionalCount": {"type": "integer", "minimum": 0}, "gainedCaseIds": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "regressedCaseIds": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "resolvedCriticalDefects": {"type": "integer", "minimum": 0}, "remainingCriticalDefects": {"type": "integer", "minimum": 0}, "introducedCriticalDefects": {"type": "integer", "minimum": 0}, "totalDiagnosticDelta": {"type": ["number", "null"]}, "averageDiagnosticDelta": {"type": ["number", "null"]}
+    }}
+  },
+  "$defs": {
+    "metric": {"type": "object", "additionalProperties": false, "required": ["numerator", "denominator", "threshold", "meetsThreshold"], "properties": {"numerator": {"type": "integer", "minimum": 0}, "denominator": {"type": "integer", "minimum": 0}, "threshold": {"type": "number", "minimum": 0, "maximum": 1}, "meetsThreshold": {"type": "boolean"}}},
+    "evidenceIssue": {"type": "object", "additionalProperties": false, "required": ["caseId", "code", "path", "message"], "properties": {"caseId": {"type": "string", "minLength": 1}, "code": {"enum": ["invalid-evidence-schema", "missing-evidence-sidecar", "evidence-identity-mismatch"]}, "path": {"type": ["string", "null"], "minLength": 1}, "message": {"type": "string", "minLength": 1}}},
+    "artifactIdentity": {"$ref": "https://codeconvert.local/contracts/evaluation/batch-registry-definitions.schema.json#/$defs/artifactIdentity"},
+    "evidencePaths": {"type": "object", "additionalProperties": false, "required": ["report", "source", "target", "comparison", "diagnostic"], "properties": {"report": {"type": ["string", "null"], "minLength": 1}, "source": {"type": ["string", "null"], "minLength": 1}, "target": {"type": ["string", "null"], "minLength": 1}, "comparison": {"type": ["string", "null"], "minLength": 1}, "diagnostic": {"type": ["string", "null"], "minLength": 1}}},
+    "case": {"type": "object", "additionalProperties": false, "required": ["caseId", "workflow", "source", "target", "syntaxCorrect", "functionallyCorrect", "deliverable", "verdict", "evidencePaths", "finalDiagnostic"], "properties": {
+      "caseId": {"type": "string", "minLength": 1}, "workflow": {"type": "object", "additionalProperties": false, "required": ["status", "terminalReason", "attemptCount", "repairRounds"], "properties": {"status": {"enum": ["queued", "active", "terminal"]}, "terminalReason": {"enum": ["report-persisted", "environment-blocked", "workflow-error", "skipped-by-policy", null]}, "attemptCount": {"type": "integer", "minimum": 0}, "repairRounds": {"type": "integer", "minimum": 0}}}, "source": {"$ref": "#/$defs/artifactIdentity"}, "target": {"$ref": "#/$defs/artifactIdentity"}, "syntaxCorrect": {"type": "boolean"}, "functionallyCorrect": {"type": "boolean"}, "deliverable": {"type": "boolean"},
+      "verdict": {"type": "object", "additionalProperties": false, "required": ["runVerdict", "codeVerdict", "behaviorVerdict", "environmentStatus"], "properties": {"runVerdict": {"enum": ["runnable", "partial-runnable", "not-runnable", "blocked", null]}, "codeVerdict": {"anyOf": [{"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/codeVerdict"}, {"type": "null"}]}, "behaviorVerdict": {"anyOf": [{"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/behaviorVerdict"}, {"type": "null"}]}, "environmentStatus": {"anyOf": [{"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/environmentStatus"}, {"type": "null"}]}}},
+      "evidencePaths": {"$ref": "#/$defs/evidencePaths"}, "finalDiagnostic": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["score", "functionallyEligible"], "properties": {"score": {"type": ["number", "null"], "minimum": 0, "maximum": 1}, "functionallyEligible": {"type": "boolean"}}}]}
+    }},
+    "directionSlice": {"type": "object", "additionalProperties": false, "required": ["direction", "count", "syntaxCorrect", "functionallyCorrect"], "properties": {"direction": {"type": "string", "minLength": 1}, "count": {"type": "integer", "minimum": 0}, "syntaxCorrect": {"type": "integer", "minimum": 0}, "functionallyCorrect": {"type": "integer", "minimum": 0}}}
+  }
+}

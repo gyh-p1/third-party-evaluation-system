@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/functional-assessment.schema.json",
+  "title": "CodeConvert FunctionalAssessment 1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "jobId", "caseId", "profileId", "profileHash", "inputProfileHash", "sourceBundleId", "targetBundleId", "obligations", "summary"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "kind": {"const": "codeconvert-functional-assessment"},
+    "jobId": {"type": "string", "minLength": 1},
+    "caseId": {"type": "string", "minLength": 1},
+    "profileId": {"type": "string", "minLength": 1},
+    "profileHash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "inputProfileHash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "sourceBundleId": {"type": "string", "minLength": 1},
+    "targetBundleId": {"type": "string", "minLength": 1},
+    "obligations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/result"}},
+    "summary": {
+      "type": "object", "additionalProperties": false,
+      "required": ["criticalCount", "passCount", "failCount", "inconclusiveCount", "caseStatus"],
+      "properties": {
+        "criticalCount": {"type": "integer", "minimum": 1},
+        "passCount": {"type": "integer", "minimum": 0},
+        "failCount": {"type": "integer", "minimum": 0},
+        "inconclusiveCount": {"type": "integer", "minimum": 0},
+        "caseStatus": {"$ref": "#/$defs/status"}
+      }
+    }
+  },
+  "$defs": {
+    "status": {"enum": ["PASS", "FAIL", "INCONCLUSIVE"]},
+    "result": {
+      "type": "object", "additionalProperties": false,
+      "required": ["obligationId", "critical", "status", "reasonCode", "evidenceRefs"],
+      "properties": {
+        "obligationId": {"type": "string", "minLength": 1},
+        "critical": {"type": "boolean"},
+        "status": {"$ref": "#/$defs/status"},
+        "reasonCode": {"enum": ["matched", "source-baseline-mismatch", "target-mismatch", "evidence-missing", "dimension-unobserved", "comparison-mismatch"]},
+        "evidenceRefs": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/batch-registry-definitions.schema.json",
+  "title": "CodeConvert Batch Registry Shared Definitions",
+  "$defs": {
+    "acceptanceProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileId", "scope", "minimumCaseCount", "minimumSyntaxCorrectnessRate", "minimumFunctionalCorrectnessRate"],
+      "properties": {
+        "profileId": {"const": "single-file-100"},
+        "scope": {"const": "single-file"},
+        "minimumCaseCount": {"const": 100},
+        "minimumSyntaxCorrectnessRate": {"const": 0.95},
+        "minimumFunctionalCorrectnessRate": {"const": 0.85}
+      }
+    },
+    "artifactIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relativePath", "language", "os", "arch"],
+      "properties": {
+        "relativePath": {"type": "string", "minLength": 1},
+        "language": {"type": "string", "minLength": 1},
+        "os": {"enum": ["windows", "linux", "macos"]},
+        "arch": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

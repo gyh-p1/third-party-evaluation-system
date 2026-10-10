@@ -1,0 +1,79 @@
+linux:
+  id: linux-vm-agent-x64
+  enabled: true
+  selection_priority: 100
+  vm_name: linux-eval
+  target_os: linux
+  target_arch: x64
+  supported_languages:
+  - python
+  - powershell
+  - c
+  - cpp
+  - go
+  - dotnet
+  vmx_path: D:\Ubuntu\Ubuntu 64 位.vmx
+  snapshot: CC-Eval-Linux-8Lang-R10
+  agent_url: http://192.168.195.129:9000
+  supports_snapshot_rollback: true
+windows:
+  id: windows-vm-agent-x64
+  enabled: true
+  selection_priority: 100
+  vm_name: windows-eval
+  target_os: windows
+  target_arch: x64
+  supported_languages:
+  - python
+  - powershell
+  - c
+  - cpp
+  - go
+  - dotnet
+  vmx_path: D:\Win11\Windows 11 x64.vmx
+  snapshot: CC-Eval-Windows-8Lang-R10
+  agent_url: http://192.168.195.128:9000
+  supports_snapshot_rollback: true
+macos:
+  id: macos-vm-agent-x64
+  enabled: true
+  selection_priority: 100
+  vm_name: macos-eval
+  target_os: macos
+  target_arch: x64
+  supported_languages:
+  - python
+  - powershell
+  - c
+  - cpp
+  - go
+  - dotnet
+  - ruby
+  vmx_path: D:\mac\macOS 13.vmx
+  snapshot: CC-Eval-Mac-7Lang-R2
+  agent_url: http://192.168.195.130:9000
+  supports_snapshot_rollback: true
+
+# macOS runner：代码/契约通路已就绪（Darwin→macos 归一、resolver/schema 已含 macos）。
+# 坐标已按真实 mac VM 核实填入（2026-09-29 由项目负责人在 mac 终端取证）：
+#   - 主机：d9lab@MacdeMac，Intel(R) Core(TM) i5-14400F，uname -m = x86_64 → target_arch = x64（非 arm64）
+#   - 系统：macOS 13.6.5 (Ventura, build 22G621)
+#   - 网络：en0 = 192.168.195.130，与 Windows(.128)/Linux(.129) Agent 同一 VMware NAT 段
+# enabled 仍保持 false：mac 上尚未部署 VM Agent（:9000 无监听），READY/可达性经项目负责人核验后再开启。
+#   - vmx_path/snapshot：如经 VMware 托管则填写；纯物理 mac 或 launchd 托管可留空并置 supports_snapshot_rollback: false
+macos:
+  enabled: false
+  vm_name: "macos-eval"
+  target_os: "macos"
+  target_arch: "x64"
+  supported_languages:
+    - "python"
+    - "powershell"
+    - "c"
+    - "cpp"
+    - "go"
+    - "dotnet"
+    - "ruby"
+  agent_url: "http://192.168.195.130:9000"
+  workdir: "/tmp/eval_jobs"
+  supports_snapshot_rollback: false

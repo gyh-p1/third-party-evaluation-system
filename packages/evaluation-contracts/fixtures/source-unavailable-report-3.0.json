@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "3.0",
+  "kind": "codeconvert-evaluation-report",
+  "jobId": "eval-source-unavailable",
+  "caseId": "safe-source-unavailable",
+  "jobStatus": "INFRA_ERROR",
+  "jobPhase": "FINISHED",
+  "runs": {
+    "source": {
+      "runRole": "source",
+      "runtime": {"os": "windows", "arch": "arm64", "artifactLanguage": "powershell"},
+      "runner": null,
+      "execution": {"performed": false, "evidenceBundleRef": null},
+      "lifecycle": {
+        "preflight": {
+          "status": "FAILED",
+          "attempts": 0,
+          "failure": {
+            "type": "RUNNER_UNAVAILABLE",
+            "category": "environment",
+            "reason": "No configured runner satisfies the source runtime requirement."
+          }
+        },
+        "cleanup": {"status": "SKIPPED", "attempts": 0, "failure": null},
+        "contaminated": false,
+        "environmentStatus": "unavailable",
+        "runnerStateAfter": null
+      },
+      "failure": {
+        "type": "RUNNER_UNAVAILABLE",
+        "category": "environment",
+        "reason": "No configured runner satisfies the source runtime requirement."
+      }
+    },
+    "target": {
+      "runRole": "target",
+      "runtime": {"os": "linux", "arch": "x64", "artifactLanguage": "python"},
+      "runner": {
+        "runnerId": "linux-vm-agent-x64",
+        "provider": "vmware-workstation",
+        "vmName": "linux-eval",
+        "baselineSnapshot": "CC-LinuxEval-R1"
+      },
+      "execution": {"performed": false, "evidenceBundleRef": null},
+      "lifecycle": {
+        "preflight": {"status": "SKIPPED", "attempts": 0, "failure": null},
+        "cleanup": {"status": "SKIPPED", "attempts": 0, "failure": null},
+        "contaminated": false,
+        "environmentStatus": "clean",
+        "runnerStateAfter": null
+      },
+      "failure": null
+    }
+  },
+  "comparisonRef": null,
+  "outcome": {
+    "runVerdict": "blocked",
+    "codeVerdict": "inconclusive",
+    "behaviorVerdict": "inconclusive",
+    "environmentStatus": "unavailable",
+    "evidenceCoverage": {
+      "applicableDimensions": 0,
+      "observedDimensions": 0,
+      "matchedDimensions": 0,
+      "mismatchedDimensions": 0,
+      "inconclusiveDimensions": 0,
+      "coverageRatio": 0.0
+    },
+    "failure": {
+      "type": "RUNNER_UNAVAILABLE",
+      "category": "environment",
+      "reason": "Source runtime is unavailable; neither role was executed."
+    },
+    "verdictReason": "Evaluation stopped before execution because the source runtime was unavailable."
+  },
+  "artifacts": [],
+  "createdAt": "2026-07-14T00:00:03Z"
+}

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/evaluation/governance/contract-optimization-result.schema.json",
+  "title": "Contract Optimization Result",
+  "description": "优化执行结果记录，是验收和审计的唯一机器权威",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "kind": {
+      "type": "string",
+      "const": "codeconvert-contract-optimization-result"
+    },
+    "planId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{2,63}$"
+    },
+    "executionId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "failed", "partial"]
+    },
+    "startedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "baseCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "finalCommit": {
+      "oneOf": [
+        { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+        { "type": "null" }
+      ]
+    },
+    "clusters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "clusterId": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": ["applied", "failed", "already-applied", "skipped"]
+          },
+          "operations": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "verification": {
+            "type": "object",
+            "properties": {
+              "passed": { "type": "boolean" },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string" },
+                    "status": { "type": "string" },
+                    "output": { "type": "string" }
+                  },
+                  "required": ["name", "status"]
+                }
+              }
+            },
+            "required": ["passed"]
+          }
+        },
+        "required": ["clusterId", "status", "operations"],
+        "additionalProperties": false
+      }
+    },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "overallPassed": { "type": "boolean" },
+        "testResults": { "type": "object" },
+        "auditResults": { "type": "object" }
+      },
+      "required": ["overallPassed"]
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "plan-stale", "consumer-unknown", "schema-invalid",
+              "typecheck-failed", "test-failed", "audit-mismatch",
+              "working-tree-dirty", "unsafe-command", "runtime-evaluation-requested"
+            ]
+          },
+          "message": { "type": "string" },
+          "clusterId": { "type": "string" },
+          "operationId": { "type": "string" }
+        },
+        "required": ["category", "message"]
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "properties": {
+        "diffPath": { "type": "string" },
+        "reportPath": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["schemaVersion", "kind", "planId", "executionId", "status", "startedAt", "baseCommit", "clusters", "verification"],
+  "additionalProperties": false
+}

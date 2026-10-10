@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "3.0",
+  "kind": "codeconvert-evaluation-report",
+  "jobId": "eval-same-clean",
+  "caseId": "safe-same-clean",
+  "jobStatus": "COMPLETED",
+  "jobPhase": "FINISHED",
+  "runs": {
+    "source": {
+      "runRole": "source",
+      "runtime": {"os": "windows", "arch": "x64", "artifactLanguage": "cpp"},
+      "runner": {
+        "runnerId": "windows-vm-agent-x64",
+        "provider": "vmware-workstation",
+        "vmName": "windows-eval",
+        "baselineSnapshot": "CC-WinEval-RC2"
+      },
+      "execution": {"performed": true, "evidenceBundleRef": "evidence/source.json"},
+      "lifecycle": {
+        "preflight": {"status": "PASSED", "attempts": 1, "failure": null},
+        "cleanup": {"status": "PASSED", "attempts": 1, "failure": null},
+        "contaminated": false,
+        "environmentStatus": "clean",
+        "runnerStateAfter": "READY"
+      },
+      "failure": null
+    },
+    "target": {
+      "runRole": "target",
+      "runtime": {"os": "windows", "arch": "x64", "artifactLanguage": "python"},
+      "runner": {
+        "runnerId": "windows-vm-agent-x64",
+        "provider": "vmware-workstation",
+        "vmName": "windows-eval",
+        "baselineSnapshot": "CC-WinEval-RC2"
+      },
+      "execution": {"performed": true, "evidenceBundleRef": "evidence/target.json"},
+      "lifecycle": {
+        "preflight": {"status": "PASSED", "attempts": 1, "failure": null},
+        "cleanup": {"status": "PASSED", "attempts": 1, "failure": null},
+        "contaminated": false,
+        "environmentStatus": "clean",
+        "runnerStateAfter": "READY"
+      },
+      "failure": null
+    }
+  },
+  "comparisonRef": "comparison/result.json",
+  "outcome": {
+    "runVerdict": "runnable",
+    "codeVerdict": "passed",
+    "behaviorVerdict": "matched",
+    "environmentStatus": "clean",
+    "evidenceCoverage": {
+      "applicableDimensions": 1,
+      "observedDimensions": 1,
+      "matchedDimensions": 1,
+      "mismatchedDimensions": 0,
+      "inconclusiveDimensions": 0,
+      "coverageRatio": 1.0
+    },
+    "failure": null,
+    "verdictReason": "Observed source and target behavior matched."
+  },
+  "artifacts": [],
+  "createdAt": "2026-07-14T00:00:01Z"
+}

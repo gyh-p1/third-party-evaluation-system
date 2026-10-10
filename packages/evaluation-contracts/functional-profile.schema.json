@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/functional-profile.schema.json",
+  "title": "CodeConvert FunctionalProfile 1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "profileId", "caseId", "obligations"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "kind": {"const": "codeconvert-functional-profile"},
+    "profileId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "caseId": {"type": "string", "minLength": 1},
+    "obligations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {"$ref": "#/$defs/obligation"}
+    }
+  },
+  "$defs": {
+    "obligation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["obligationId", "critical", "requiredDimensions", "assertions"],
+      "properties": {
+        "obligationId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+        "critical": {"type": "boolean"},
+        "requiredDimensions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["output", "filesystem", "processes", "registry", "network"]}
+        },
+        "assertions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {"$ref": "#/$defs/assertion"}
+        }
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel", "pointer", "expected"],
+      "properties": {
+        "channel": {"enum": ["stdout", "stderr", "exitCode"]},
+        "pointer": {"type": "string", "pattern": "^(?:|/(?:[^~]|~[01])*)$"},
+        "expected": {}
+      }
+    }
+  }
+}

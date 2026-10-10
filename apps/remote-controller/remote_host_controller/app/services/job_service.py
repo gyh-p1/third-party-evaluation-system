@@ -1,0 +1,866 @@
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import time
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+from remote_host_controller.app.core.atomic_io import atomic_write_text
+from remote_host_controller.app.models.failures import (
+    FailureCode,
+    StackFailure,
+    classify_failure,
+    failure_to_report,
+)
+from remote_host_controller.app.models.lifecycle import JobPhase
+from remote_host_controller.app.models.job import TERMINAL_STATUSES, JobStatus
+from remote_host_controller.app.models.runner import RunnerProfile
+from remote_host_controller.app.services.job_worker import JobWorker
+from remote_host_controller.app.services.runner_registry import RunnerRegistry
+from remote_host_controller.app.services.vm_lifecycle import VmLifecycleCoordinator
+
+
+class ControllerBusyError(RuntimeError):
+    pass
+
+
+class ControllerNotReadyError(RuntimeError):
+    pass
+
+
+_EXECUTION_PHASES = {
+    "RUNNING_SOURCE",
+    "COLLECTING_SOURCE",
+    "RESTORING_TARGET",
+    "RUNNING_TARGET",
+    "COLLECTING_TARGET",
+    "COMPARING",
+    "CLEANING",
+}
+
+
+class JobService:
+    def __init__(
+        self,
+        jobs_dir: str | Path,
+        runner_profiles: list[RunnerProfile] | None = None,
+        runner_registry: RunnerRegistry | None = None,
+        vm_lifecycle: VmLifecycleCoordinator | None = None,
+        job_worker: JobWorker | None = None,
+        dual_run_orchestrator: Any = None,
+    ):
+        self.jobs_dir = Path(jobs_dir)
+        self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.runner_profiles = runner_profiles or []
+        self.runner_registry = runner_registry
+        self.vm_lifecycle = vm_lifecycle
+        self.job_worker = job_worker
+        self.dual_run_orchestrator = dual_run_orchestrator
+        self.ready = vm_lifecycle is None
+
+    def submit_comparison_capsule(
+        self,
+        *,
+        capsule_bytes: bytes,
+        case_id: str,
+        target_os: str,
+        target_lang: str,
+    ) -> dict[str, str]:
+        if not capsule_bytes:
+            raise ValueError("comparison capsule is empty")
+        if not self.ready:
+            raise ControllerNotReadyError("controller_not_ready")
+        if self._has_active_job():
+            raise ControllerBusyError("controller_busy")
+
+        job_id = self._new_job_id()
+        job_dir = self.jobs_dir / job_id
+        job_dir.mkdir(parents=True)
+        self._write_log(job_dir, "comparison job created")
+
+        try:
+            (job_dir / "input.zip").write_bytes(capsule_bytes)
+            workdir = job_dir / "workdir"
+            workdir.mkdir()
+            self._extract_comparison_capsule(job_dir / "input.zip", job_dir, workdir)
+
+            comp_manifest_path = job_dir / "comparison_manifest.json"
+            if not comp_manifest_path.exists():
+                raise ValueError("comparison_manifest.json not found in capsule")
+
+            comparison_manifest = self._load_json(comp_manifest_path)
+            from remote_host_controller.app.services.comparison_manifest import (
+                validate_comparison_identity,
+            )
+            validate_comparison_identity(
+                comparison_manifest,
+                case_id=case_id,
+                target_os=target_os,
+                target_lang=target_lang,
+            )
+            input_profile = self._load_json(job_dir / "input_profile.json")
+            functional_profile = input_profile.get("functionalProfile")
+            if functional_profile is not None:
+                from evaluation_core.functional_assessment import validate_functional_profile
+
+                validated_profile = validate_functional_profile(functional_profile)
+                if validated_profile["caseId"] != case_id:
+                    raise ValueError("functional profile caseId does not match request")
+                observation_policy = input_profile.get("observationPolicy") or {}
+                comparison_policy = input_profile.get("comparisonPolicy") or {}
+                requested_dimensions = set(observation_policy.get("dimensions") or ["output"])
+                required_dimensions = {
+                    dimension
+                    for obligation in validated_profile["obligations"]
+                    for dimension in obligation["requiredDimensions"]
+                }
+                if not required_dimensions.issubset(requested_dimensions):
+                    raise ValueError("functional profile requires an unrequested observation dimension")
+                if any(
+                    dimension != "output" and dimension not in comparison_policy
+                    for dimension in required_dimensions
+                ):
+                    raise ValueError("functional profile requires an unconfigured comparison dimension")
+            self._atomic_write_json(
+                job_dir / "request.json",
+                {
+                    "caseId": case_id,
+                    "targetOs": target_os,
+                    "targetLang": target_lang,
+                },
+            )
+        except Exception:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+
+        requested_target_os = target_os or comparison_manifest.get("target", {}).get("os", "linux")
+        requested_target_lang = target_lang or comparison_manifest.get("target", {}).get("artifactLanguage", "")
+        input_profile = self._load_json(job_dir / "input_profile.json")
+        from remote_host_controller.app.services.runner_resolver import (
+            RunnerResolutionError,
+            build_role_requirements,
+            resolve_runner_assignments,
+        )
+
+        requirements = build_role_requirements(comparison_manifest, input_profile)
+        from remote_host_controller.app.services.job_staging import (
+            create_staging_manifest,
+        )
+
+        create_staging_manifest(job_dir)
+        try:
+            assignments = resolve_runner_assignments(
+                requirements,
+                self.runner_profiles,
+                self._runner_snapshot_for_resolution,
+            )
+        except RunnerResolutionError as exc:
+            assignments = None
+            resolution_error = exc
+        else:
+            resolution_error = None
+
+        state = self._build_state(
+            job_id=job_id,
+            case_id=case_id or comparison_manifest.get("caseId", ""),
+            target_os=requested_target_os,
+            target_lang=requested_target_lang,
+            runner_assignments=(
+                {
+                    "source": assignments.source.id,
+                    "target": assignments.target.id,
+                }
+                if assignments
+                else {"source": None, "target": None}
+            ),
+            execution_strategy=assignments.strategy if assignments else None,
+            status=JobStatus.QUEUED,
+            message="comparison evaluation queued",
+        )
+        self._save_state(job_dir, state)
+
+        if assignments is None:
+            assert resolution_error is not None
+            reason = str(resolution_error)
+            failure = classify_failure(resolution_error, phase=JobPhase.QUEUED.value)
+            state.update({
+                "status": JobStatus.INFRA_ERROR.value,
+                "message": reason,
+                "last_error": failure.to_dict(),
+            })
+            self._persist_phase(job_dir, state, JobPhase.CLEANING)
+            report = self._build_controller_failure_report(
+                job_id=job_id,
+                state=state,
+                source_runner=None,
+                target_runner=None,
+                comparison_manifest=comparison_manifest,
+                failure=failure,
+            )
+            self._persist_failure_report(job_dir, state, report)
+            self._persist_phase(job_dir, state, JobPhase.FINISHED)
+            self._write_log(job_dir, reason)
+            return {"jobId": job_id, "jobStatus": JobStatus.INFRA_ERROR.value}
+
+        # Observation-obligation precheck: confirm each assigned runner can
+        # actually collect the dimensions this task's oracle needs, *before*
+        # accepting the job. The orchestrator repeats this check mid-run, but by
+        # then the job is already committed and a source side may have executed.
+        observation_precheck = self._precheck_observation_obligations(
+            requirements=requirements,
+            assignments=assignments,
+        )
+        state["observationPrecheck"] = observation_precheck
+        self._save_state(job_dir, state)
+        if not observation_precheck["observationReady"]:
+            reason = (
+                "observation obligations cannot be met: "
+                + ",".join(observation_precheck["blockingRoles"])
+            )
+            failure = StackFailure(
+                code=FailureCode.RUNTIME_UNAVAILABLE,
+                message=reason,
+                owner="runner",
+                phase=JobPhase.QUEUED.value,
+                retryable=False,
+            )
+            state.update({
+                "status": JobStatus.INFRA_ERROR.value,
+                "message": reason,
+                "last_error": failure.to_dict(),
+            })
+            self._persist_phase(job_dir, state, JobPhase.CLEANING)
+            report = self._build_controller_failure_report(
+                job_id=job_id,
+                state=state,
+                source_runner=assignments.source,
+                target_runner=assignments.target,
+                comparison_manifest=comparison_manifest,
+                failure=failure,
+            )
+            self._persist_failure_report(job_dir, state, report)
+            self._persist_phase(job_dir, state, JobPhase.FINISHED)
+            self._write_log(job_dir, reason)
+            return {"jobId": job_id, "jobStatus": JobStatus.INFRA_ERROR.value}
+
+        if self.dual_run_orchestrator is None:
+            reason = "comparison jobs require a DualRunOrchestrator"
+            failure = StackFailure(
+                code=FailureCode.CONTROLLER_UNAVAILABLE,
+                message=reason,
+                owner="controller",
+                phase=JobPhase.QUEUED.value,
+                retryable=False,
+            )
+            state.update({
+                "status": JobStatus.INFRA_ERROR.value,
+                "message": reason,
+                "last_error": failure.to_dict(),
+            })
+            self._persist_phase(job_dir, state, JobPhase.CLEANING)
+            report = self._build_controller_failure_report(
+                job_id=job_id,
+                state=state,
+                source_runner=assignments.source,
+                target_runner=assignments.target,
+                comparison_manifest=comparison_manifest,
+                failure=failure,
+            )
+            self._persist_failure_report(job_dir, state, report)
+            self._persist_phase(job_dir, state, JobPhase.FINISHED)
+            self._write_log(job_dir, reason)
+            return {"jobId": job_id, "jobStatus": JobStatus.INFRA_ERROR.value}
+
+        if self.job_worker is not None:
+            state.update({
+                "status": JobStatus.QUEUED.value,
+                "message": "comparison evaluation queued",
+            })
+            self._save_state(job_dir, state)
+            self.job_worker.submit(
+                self._execute_comparison_job,
+                job_id,
+                state,
+                assignments.source,
+                assignments.target,
+            )
+            return {"jobId": job_id, "jobStatus": JobStatus.QUEUED.value}
+
+        return self._execute_comparison_job(
+            job_id, state, assignments.source, assignments.target
+        )
+
+    def _execute_comparison_job(
+        self,
+        job_id: str,
+        state: dict[str, Any],
+        source_runner: RunnerProfile,
+        target_runner: RunnerProfile,
+    ) -> dict[str, str]:
+        job_dir = self.jobs_dir / job_id
+        comparison_manifest = {
+            "source": {
+                "os": source_runner.os,
+                "arch": source_runner.arch,
+                "artifactLanguage": "unknown",
+            },
+            "target": {
+                "os": target_runner.os,
+                "arch": target_runner.arch,
+                "artifactLanguage": "unknown",
+            },
+        }
+        state.update({
+            "status": JobStatus.RUNNING.value,
+            "message": "comparison evaluation starting",
+            "updated_at": self._now(),
+        })
+        self._save_state(job_dir, state)
+
+        try:
+            from remote_host_controller.app.services.job_staging import (
+                verify_staging_manifest,
+            )
+
+            verify_staging_manifest(job_dir)
+            comparison_manifest = self._load_json(
+                job_dir / "comparison_manifest.json"
+            )
+            self.dual_run_orchestrator.execute(
+                job_id=job_id,
+                job_dir=job_dir,
+                comparison_manifest=comparison_manifest,
+                state=state,
+                source_runner_profile=source_runner,
+                target_runner_profile=target_runner,
+            )
+        except Exception as exc:
+            phase = str(state.get("jobPhase") or JobPhase.QUEUED.value)
+            failure = classify_failure(exc, phase=phase)
+            reason = failure.message
+            execution_attempted = (
+                str(state.get("jobPhase") or state.get("phase") or "")
+                in _EXECUTION_PHASES
+            )
+            self._write_log(job_dir, reason)
+            if state.get("jobPhase") not in {
+                JobPhase.CLEANING.value,
+                JobPhase.FINISHED.value,
+            }:
+                self._persist_phase(job_dir, state, JobPhase.CLEANING)
+            state.update({
+                "status": JobStatus.INFRA_ERROR.value,
+                "message": reason,
+                "last_error": failure.to_dict(),
+            })
+            if failure.code == FailureCode.RUNTIME_UNAVAILABLE or (
+                failure.code == FailureCode.AGENT_UNAVAILABLE
+                and execution_attempted
+            ):
+                report = self._build_controller_failure_report(
+                    job_id=job_id,
+                    state=state,
+                    source_runner=source_runner,
+                    target_runner=target_runner,
+                    comparison_manifest=comparison_manifest,
+                    failure=failure,
+                    execution_attempted=execution_attempted,
+                )
+                self._persist_failure_report(job_dir, state, report)
+            if state.get("jobPhase") != JobPhase.FINISHED.value:
+                self._persist_phase(job_dir, state, JobPhase.FINISHED)
+            return {"jobId": job_id, "jobStatus": JobStatus.INFRA_ERROR.value}
+
+        # Update state with final status
+        state.update({
+            "status": "COMPLETED",
+            "updated_at": self._now(),
+            "message": "comparison evaluation completed",
+        })
+        self._save_state(job_dir, state)
+        self._write_log(job_dir, "comparison job finished")
+
+        return {"jobId": job_id, "jobStatus": "COMPLETED"}
+
+    def get_state(self, job_id: str) -> dict[str, Any]:
+        return self._load_json(self._job_dir(job_id) / "state.json")
+
+    def get_report(self, job_id: str) -> dict[str, Any]:
+        return self._load_json(self._job_dir(job_id) / "evaluation_report.json")
+
+    def get_functional_assessment(self, job_id: str) -> dict[str, Any]:
+        return self._load_json(self._job_dir(job_id) / "functional_assessment.json")
+
+    def get_human_report(self, job_id: str) -> str:
+        return (self._job_dir(job_id) / "evaluation_report.md").read_text(encoding="utf-8")
+
+    def get_evidence_bundle(self, job_id: str, role: str) -> dict[str, Any]:
+        if role not in {"source", "target"}:
+            raise ValueError("role must be 'source' or 'target'")
+        return self._load_json(self._job_dir(job_id) / "evidence" / f"{role}.json")
+
+    def get_comparison_result(self, job_id: str) -> dict[str, Any]:
+        return self._load_json(self._job_dir(job_id) / "comparison" / "result.json")
+
+    def get_logs(self, job_id: str) -> str:
+        return (self._job_dir(job_id) / "controller.log").read_text(encoding="utf-8")
+
+    def reconcile_interrupted_jobs(self) -> None:
+        if self.vm_lifecycle is not None:
+            for profile in self.runner_profiles:
+                self.vm_lifecycle.prepare(profile)
+
+        interrupted: list[tuple[Path, dict[str, Any]]] = []
+        for state_path in self.jobs_dir.glob("*/state.json"):
+            try:
+                state = self._load_json(state_path)
+                status = JobStatus(state.get("status"))
+            except (FileNotFoundError, ValueError, TypeError):
+                continue
+            if status not in TERMINAL_STATUSES:
+                interrupted.append((state_path.parent, state))
+
+        for job_dir, state in interrupted:
+            reason = (
+                "Controller restarted before complete comparison evidence was persisted; "
+                "the code was not replayed and the result is inconclusive"
+            )
+            assignments = state.get("runner_assignments") or {}
+            legacy_runner = state.get("selected_runner")
+            source_id = assignments.get("source") or legacy_runner
+            target_id = assignments.get("target") or legacy_runner
+            profiles = {profile.id: profile for profile in self.runner_profiles}
+            source_runner = profiles.get(source_id)
+            target_runner = profiles.get(target_id)
+            manifest_path = job_dir / "comparison_manifest.json"
+            if manifest_path.is_file():
+                comparison_manifest = self._load_json(manifest_path)
+            else:
+                comparison_manifest = {
+                    "source": {
+                        "os": source_runner.os if source_runner else state.get("target_os", "unknown"),
+                        "arch": source_runner.arch if source_runner else "x64",
+                        "artifactLanguage": "unknown",
+                    },
+                    "target": {
+                        "os": target_runner.os if target_runner else state.get("target_os", "unknown"),
+                        "arch": target_runner.arch if target_runner else "x64",
+                        "artifactLanguage": state.get("target_lang", "unknown"),
+                    },
+                }
+            state.update(
+                {
+                    "status": JobStatus.INFRA_ERROR.value,
+                    "message": reason,
+                }
+            )
+            failure = StackFailure(
+                code=FailureCode.CONTROLLER_UNAVAILABLE,
+                message=reason,
+                owner="controller",
+                phase=str(state.get("jobPhase") or JobPhase.QUEUED.value),
+                retryable=False,
+            )
+            state["last_error"] = failure.to_dict()
+            if state.get("jobPhase") != JobPhase.CLEANING.value:
+                self._persist_phase(job_dir, state, JobPhase.CLEANING)
+            report = self._build_controller_failure_report(
+                job_id=state["job_id"],
+                state=state,
+                source_runner=source_runner,
+                target_runner=target_runner,
+                comparison_manifest=comparison_manifest,
+                failure=failure,
+                execution_attempted=True,
+            )
+            self._persist_failure_report(job_dir, state, report)
+            self._persist_phase(job_dir, state, JobPhase.FINISHED)
+            self._write_log(job_dir, reason)
+        self.ready = True
+
+    def _precheck_observation_obligations(
+        self,
+        *,
+        requirements: Mapping[str, Any],
+        assignments: Any,
+    ) -> dict[str, Any]:
+        """Check each assigned runner against the task's observation obligations.
+
+        Read-only and best-effort: a runner whose capabilities cannot be read
+        yields ``indeterminate`` (which blocks), never an optimistic pass.
+        """
+        from remote_host_controller.app.services.observation_precheck import (
+            check_role_observation_obligation,
+            summarize_observation_precheck,
+        )
+
+        client = getattr(self.dual_run_orchestrator, "_agent_client", None)
+        checks = []
+        for role in ("source", "target"):
+            requirement = requirements.get(role)
+            if requirement is None:
+                continue
+            profile = getattr(assignments, role, None)
+            health: Mapping[str, Any] | None = None
+            agent_url = getattr(profile, "agent_url", None)
+            if agent_url and client is not None and hasattr(client, "health"):
+                try:
+                    payload = client.health(agent_url)
+                except Exception:  # noqa: BLE001 - unknown capability, not a crash
+                    payload = None
+                if isinstance(payload, Mapping):
+                    health = payload
+            checks.append(
+                check_role_observation_obligation(
+                    role=role,
+                    required_dimensions=requirement.evidence_dimensions,
+                    health=health,
+                    runner_id=getattr(profile, "id", None),
+                )
+            )
+        return summarize_observation_precheck(checks)
+
+    def list_runners(self) -> list[dict[str, Any]]:
+        runners: list[dict[str, Any]] = []
+        for profile in self.runner_profiles:
+            item = profile.to_public_dict()
+            if self.runner_registry is not None:
+                lifecycle = self.runner_registry.snapshot(profile.id)
+                item.update(
+                    {
+                        "lifecycleState": lifecycle["state"],
+                        "ready": lifecycle["ready"],
+                        "contaminated": lifecycle["contaminated"],
+                        "baselineSnapshot": lifecycle["baseline_snapshot"],
+                        "lastFailureType": lifecycle["last_failure_type"],
+                        "lastFailureReason": lifecycle["last_failure_reason"],
+                        "lastFailureDiagnostics": lifecycle.get(
+                            "last_failure_diagnostics"
+                        )
+                        or {},
+                    }
+                )
+            runners.append(item)
+        return runners
+
+    def _runner_snapshot_for_resolution(self, runner_id: str) -> dict[str, Any]:
+        if self.runner_registry is None:
+            return {"state": "READY", "contaminated": False}
+        return self.runner_registry.snapshot(runner_id)
+
+    def _build_controller_failure_report(
+        self,
+        *,
+        job_id: str,
+        state: dict[str, Any],
+        source_runner: RunnerProfile | None,
+        target_runner: RunnerProfile | None,
+        comparison_manifest: dict[str, Any],
+        failure: StackFailure,
+        execution_attempted: bool = False,
+    ) -> dict[str, Any]:
+        from evaluation_core.report_builder import (
+            build_evaluation_report_3_0,
+            build_failure_section,
+            build_outcome,
+            build_role_run,
+        )
+
+        job_dir = self._job_dir(job_id)
+        source_ref = "evidence/source.json" if (job_dir / "evidence" / "source.json").is_file() else None
+        target_ref = "evidence/target.json" if (job_dir / "evidence" / "target.json").is_file() else None
+        comparison_ref = (
+            "comparison/result.json"
+            if (job_dir / "comparison" / "result.json").is_file()
+            else None
+        )
+        report_failure = failure_to_report(failure)
+
+        def role_run(
+            role: str,
+            profile: RunnerProfile | None,
+            evidence_ref: str | None,
+            performed: bool,
+        ) -> dict[str, Any]:
+            cfg = comparison_manifest.get(role) or {}
+            lifecycle = None
+            if profile is not None and self.runner_registry is not None:
+                lifecycle = self.runner_registry.snapshot(profile.id)
+            contaminated = bool(lifecycle and lifecycle.get("contaminated"))
+            runner_state_after = str(lifecycle["state"]) if lifecycle else None
+            if performed and lifecycle and runner_state_after != "READY":
+                contaminated = True
+            if performed and lifecycle and not contaminated:
+                cleanup = {"status": "PASSED", "attempts": 1, "failure": None}
+            elif performed and contaminated:
+                cleanup_reason = str(
+                    (lifecycle or {}).get("last_failure_reason")
+                    or "runner did not return to READY after execution"
+                )
+                cleanup = {
+                    "status": "FAILED",
+                    "attempts": 1,
+                    "failure": build_failure_section(
+                        FailureCode.AGENT_UNAVAILABLE.value,
+                        "environment",
+                        cleanup_reason,
+                    ),
+                }
+            else:
+                cleanup = {"status": "SKIPPED", "attempts": 0, "failure": None}
+
+            runner = None
+            if profile is not None:
+                runner = {
+                    "runnerId": profile.id,
+                    "provider": profile.backend,
+                    "vmName": profile.vm_name or profile.id,
+                    "baselineSnapshot": profile.snapshot or "unmanaged",
+                }
+            affected_role = (
+                "target" if "TARGET" in failure.phase else "source"
+            )
+            preflight_failed = profile is None or (
+                role == affected_role
+                and not performed
+                and failure.code
+                in {
+                    FailureCode.AGENT_UNAVAILABLE,
+                    FailureCode.CONTRACT_MISMATCH,
+                    FailureCode.RUNTIME_UNAVAILABLE,
+                    FailureCode.INVALID_EVIDENCE,
+                }
+            )
+            return build_role_run(
+                run_role=role,
+                runtime={
+                    "os": str(cfg.get("os") or (profile.os if profile else "unknown")).lower(),
+                    "arch": str(cfg.get("arch") or (profile.arch if profile else "x64")).lower(),
+                    "artifactLanguage": str(cfg.get("artifactLanguage") or "unknown").lower(),
+                },
+                runner=runner,
+                performed=performed,
+                evidence_bundle_ref=evidence_ref,
+                preflight={
+                    "status": "FAILED" if preflight_failed else (
+                        "PASSED" if performed else "SKIPPED"
+                    ),
+                    "attempts": 0 if preflight_failed or not performed else 1,
+                    "failure": report_failure if preflight_failed else None,
+                },
+                cleanup=cleanup,
+                contaminated=contaminated,
+                runner_state_after=runner_state_after,
+                failure=report_failure if preflight_failed else None,
+            )
+
+        source_performed = source_ref is not None or execution_attempted
+        target_performed = target_ref is not None
+        source_run = role_run("source", source_runner, source_ref, source_performed)
+        target_run = role_run("target", target_runner, target_ref, target_performed)
+
+        artifacts = [{"kind": "input-profile", "path": "input_profile.json", "digest": None}]
+        if source_ref:
+            artifacts.append({"kind": "source-bundle", "path": source_ref, "digest": None})
+        if target_ref:
+            artifacts.append({"kind": "target-bundle", "path": target_ref, "digest": None})
+        if comparison_ref:
+            artifacts.append({"kind": "comparison", "path": comparison_ref, "digest": None})
+        outcome = build_outcome(
+            source_run=source_run,
+            target_run=target_run,
+            run_verdict="blocked",
+            code_verdict="inconclusive",
+            behavior_verdict="inconclusive",
+            evidence_coverage={
+                "applicableDimensions": 0,
+                "observedDimensions": 0,
+                "matchedDimensions": 0,
+                "mismatchedDimensions": 0,
+                "inconclusiveDimensions": 0,
+                "coverageRatio": 0.0,
+            },
+            failure=report_failure,
+            verdict_reason=failure.message,
+        )
+        return build_evaluation_report_3_0(
+            job_id=job_id,
+            case_id=state["case_id"],
+            job_status=JobStatus.INFRA_ERROR.value,
+            job_phase="FINISHED",
+            source_run=source_run,
+            target_run=target_run,
+            comparison_ref=comparison_ref,
+            outcome=outcome,
+            artifacts=artifacts,
+            created_at=self._now(),
+        )
+
+    def _persist_canonical_report(self, job_dir: Path, report: dict[str, Any]) -> None:
+        from evaluation_core.evaluation_contracts import validate_evaluation_contract
+        from evaluation_core.report_builder import render_evaluation_report_markdown
+
+        validate_evaluation_contract(report)
+        self._atomic_write_json(job_dir / "evaluation_report.json", report)
+        atomic_write_text(
+            job_dir / "evaluation_report.md",
+            render_evaluation_report_markdown(report, None),
+        )
+
+    def _persist_failure_report(
+        self,
+        job_dir: Path,
+        state: dict[str, Any],
+        report: dict[str, Any],
+    ) -> bool:
+        try:
+            self._persist_canonical_report(job_dir, report)
+            return True
+        except Exception as report_error:
+            failure = classify_failure(
+                report_error,
+                phase=JobPhase.CLEANING.value,
+            )
+            state.update(
+                {
+                    "status": JobStatus.INFRA_ERROR.value,
+                    "message": failure.message,
+                    "last_error": failure.to_dict(),
+                }
+            )
+            self._save_state(job_dir, state)
+            self._write_log(
+                job_dir,
+                f"report persistence failed: {failure.message}",
+            )
+            return False
+
+    def _has_active_job(self) -> bool:
+        for state_path in self.jobs_dir.glob("*/state.json"):
+            try:
+                state = self._load_json(state_path)
+                status = JobStatus(state.get("status"))
+            except (FileNotFoundError, ValueError, TypeError):
+                continue
+            if status not in TERMINAL_STATUSES:
+                return True
+        return False
+
+    def _job_dir(self, job_id: str) -> Path:
+        jobs_root = self.jobs_dir.resolve()
+        job_dir = (jobs_root / job_id).resolve()
+        if job_dir.parent != jobs_root or not job_dir.is_dir():
+            raise FileNotFoundError(job_id)
+        return job_dir
+
+    def _extract_comparison_capsule(self, zip_path: Path, job_dir: Path, workdir: Path) -> None:
+        try:
+            with zipfile.ZipFile(zip_path) as zf:
+                names = set(zf.namelist())
+                required = {"comparison_manifest.json", "input_profile.json", "metadata.json"}
+                missing = sorted(required - names)
+                if missing:
+                    raise ValueError(f"comparison capsule missing required files: {', '.join(missing)}")
+                for role in ("source", "target"):
+                    prefix = f"{role}/"
+                    if not any(name.startswith(prefix) and name != prefix for name in names):
+                        raise ValueError(f"comparison capsule missing artifact tree: {prefix}")
+                for member in zf.infolist():
+                    target_root = job_dir if member.filename in required else workdir
+                    self._safe_extract_member(zf, member, target_root)
+            from evaluation_core.evaluation_contracts import validate_evaluation_contract
+
+            input_profile = self._load_json(job_dir / "input_profile.json")
+            validate_evaluation_contract(input_profile)
+        except zipfile.BadZipFile as exc:
+            raise ValueError("comparison capsule is not a valid zip file") from exc
+
+    def _safe_extract_member(self, zf: zipfile.ZipFile, member: zipfile.ZipInfo, target_root: Path) -> None:
+        unix_mode = (member.external_attr >> 16) & 0xFFFF
+        if stat.S_ISLNK(unix_mode):
+            raise ValueError("comparison capsule contains a symbolic link")
+        target_path = (target_root / member.filename).resolve()
+        root = target_root.resolve()
+        if root != target_path and root not in target_path.parents:
+            raise ValueError("eval capsule contains unsafe paths")
+        if member.is_dir():
+            target_path.mkdir(parents=True, exist_ok=True)
+            return
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(member) as src, target_path.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+    def _build_state(
+        self,
+        *,
+        job_id: str,
+        case_id: str,
+        target_os: str,
+        target_lang: str,
+        runner_assignments: dict[str, str | None],
+        execution_strategy: str | None,
+        status: JobStatus,
+        message: str,
+    ) -> dict[str, Any]:
+        now = self._now()
+        return {
+            "job_id": job_id,
+            "case_id": case_id,
+            "target_os": target_os,
+            "target_lang": target_lang,
+            "runner_assignments": runner_assignments,
+            "execution_strategy": execution_strategy,
+            "current_role": None,
+            "status": status.value,
+            "jobPhase": JobPhase.QUEUED.value,
+            "created_at": now,
+            "updated_at": now,
+            "message": message,
+        }
+
+    def _save_state(self, job_dir: Path, state: dict[str, Any]) -> None:
+        self._atomic_write_json(job_dir / "state.json", state)
+
+    @staticmethod
+    def _persist_phase(
+        job_dir: Path,
+        state: dict[str, Any],
+        next_phase: JobPhase,
+    ) -> None:
+        from remote_host_controller.app.services.job_state import persist_job_phase
+
+        persist_job_phase(job_dir, state, next_phase)
+
+    @staticmethod
+    def _atomic_write_json(path: Path, value: dict[str, Any]) -> None:
+        content = json.dumps(value, ensure_ascii=False, indent=2)
+        atomic_write_text(path, content)
+
+    def _load_json(self, path: Path) -> dict[str, Any]:
+        if not path.exists():
+            raise FileNotFoundError(path)
+        for attempt in range(20):
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (PermissionError, json.JSONDecodeError):
+                if attempt == 19:
+                    raise
+                time.sleep(0.01)
+        raise RuntimeError(f"unreachable JSON load retry state for {path}")
+
+    def _write_log(self, job_dir: Path, message: str) -> None:
+        line = f"[{self._now()}] {message}\n"
+        with (job_dir / "controller.log").open("a", encoding="utf-8") as fh:
+            fh.write(line)
+
+    def _new_job_id(self) -> str:
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        return f"eval-{timestamp}-{uuid.uuid4().hex[:8]}"
+
+    def _now(self) -> str:
+        return datetime.now(timezone.utc).isoformat()

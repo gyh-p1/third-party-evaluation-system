@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/batch-progress-2.0.schema.json",
+  "title": "CodeConvert Remote Batch Progress 2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "batchId", "registry", "workflowStatus", "activeCaseId", "cases"],
+  "properties": {
+    "schemaVersion": {"const": "2.0"},
+    "kind": {"const": "codeconvert-remote-batch-progress"},
+    "batchId": {"type": "string", "minLength": 1},
+    "registry": {"$ref": "#/$defs/registry"},
+
+
+    "workflowStatus": {"enum": ["running", "completed", "stopped"]},
+    "activeCaseId": {"type": ["string", "null"], "minLength": 1},
+    "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}}
+  },
+  "$defs": {
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "controllerAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attemptNumber", "controllerJobId", "jobStatus", "jobPhase", "reportPath", "submittedAt", "completedAt"],
+      "properties": {
+        "attemptNumber": {"type": "integer", "minimum": 1},
+        "controllerJobId": {"type": "string", "minLength": 1},
+        "jobStatus": {"type": "string", "minLength": 1},
+        "jobPhase": {"type": "string", "minLength": 1},
+        "reportPath": {"type": ["string", "null"], "minLength": 1},
+        "resultPath": {"type": ["string", "null"], "minLength": 1},
+        "submittedAt": {"type": "string", "format": "date-time"},
+        "completedAt": {"type": ["string", "null"], "format": "date-time"}
+      }
+    },
+    "lastError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "owner", "retryable"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1},
+        "message": {"type": "string", "minLength": 1},
+        "owner": {"type": "string", "minLength": 1},
+        "retryable": {"type": "boolean"}
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caseId", "ordinal", "workflowStatus", "workflowPhase", "terminalReason", "attemptCount", "repairRounds", "artifactPath", "reportPath", "controllerAttempts", "lastError"],
+      "properties": {
+        "caseId": {"type": "string", "minLength": 1},
+        "ordinal": {"type": "integer", "minimum": 1},
+        "workflowStatus": {"enum": ["queued", "active", "terminal"]},
+        "workflowPhase": {"enum": ["not-started", "translating", "controller-submitting", "controller-running", "deciding", "repairing", "persisting-report", "finished"]},
+        "terminalReason": {"enum": ["report-persisted", "environment-blocked", "workflow-error", "skipped-by-policy", null]},
+        "attemptCount": {"type": "integer", "minimum": 0},
+        "repairRounds": {"type": "integer", "minimum": 0},
+        "artifactPath": {"type": ["string", "null"], "minLength": 1},
+        "reportPath": {"type": ["string", "null"], "minLength": 1},
+        "controllerAttempts": {"type": "array", "items": {"$ref": "#/$defs/controllerAttempt"}},
+        "lastError": {"anyOf": [{"$ref": "#/$defs/lastError"}, {"type": "null"}]}
+      }
+    }
+  }
+}

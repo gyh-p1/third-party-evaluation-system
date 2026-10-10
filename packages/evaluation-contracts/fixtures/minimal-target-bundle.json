@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-evidence-bundle",
+  "bundleId": "evb-safe-target",
+  "jobId": "eval-safe-contract",
+  "caseId": "safe-contract-fixture",
+  "runRole": "target",
+  "inputProfileHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "baselineReference": {
+    "schemaVersion": "1.0",
+    "kind": "codeconvert-baseline-reference",
+    "artifactHash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "inputProfileHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "artifactLanguage": "python",
+    "os": "windows",
+    "arch": "x64",
+    "snapshot": "CodeConvert-WindowsAgent-ToolchainBase-20260708-final",
+    "toolchainFingerprint": {},
+    "collectorVersion": "1.0.0",
+    "agentVersion": "0.3.0"
+  },
+  "runtime": {
+    "os": "windows",
+    "arch": "x64",
+    "snapshot": "CodeConvert-WindowsAgent-ToolchainBase-20260708-final",
+    "selectedRunner": "windows-vm-agent-x64",
+    "agentVersion": "0.3.0",
+    "workspaceRef": "workspace"
+  },
+  "build": {
+    "status": "completed",
+    "exitCode": 0,
+    "durationMs": 8,
+    "stdout": {
+      "rawArtifactRef": "artifacts/target-build-stdout.txt",
+      "normalizedText": "",
+      "structuredValue": null,
+      "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sizeBytes": 0,
+      "truncated": false,
+      "encoding": "utf-8"
+    },
+    "stderr": {
+      "rawArtifactRef": "artifacts/target-build-stderr.txt",
+      "normalizedText": "",
+      "structuredValue": null,
+      "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sizeBytes": 0,
+      "truncated": false,
+      "encoding": "utf-8"
+    }
+  },
+  "execution": {
+    "status": "completed",
+    "exitCode": 7,
+    "durationMs": 18,
+    "timedOut": false,
+    "stdout": {
+      "rawArtifactRef": "artifacts/target-stdout.txt",
+      "normalizedText": "expected failure\n",
+      "structuredValue": null,
+      "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "sizeBytes": 17,
+      "truncated": false,
+      "encoding": "utf-8"
+    },
+    "stderr": {
+      "rawArtifactRef": "artifacts/target-stderr.txt",
+      "normalizedText": "",
+      "structuredValue": null,
+      "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sizeBytes": 0,
+      "truncated": false,
+      "encoding": "utf-8"
+    }
+  },
+  "observations": {
+    "output": {"status": "observed", "events": [], "limitations": []},
+    "filesystem": {"status": "not-observed", "events": [], "limitations": ["collector not enabled in Phase 0"]},
+    "processes": {"status": "not-observed", "events": [], "limitations": ["collector not enabled in Phase 0"]},
+    "registry": {"status": "not-observed", "events": [], "limitations": ["collector not enabled in Phase 0"]},
+    "network": {"status": "not-observed", "events": [], "limitations": ["collector not enabled in Phase 0"]}
+  },
+  "coverage": {
+    "dimensions": {
+      "output": "observed",
+      "filesystem": "not-observed",
+      "processes": "not-observed",
+      "registry": "not-observed",
+      "network": "not-observed"
+    }
+  },
+  "collectorDiagnostics": [],
+  "createdAt": "2026-07-10T00:00:01Z"
+}

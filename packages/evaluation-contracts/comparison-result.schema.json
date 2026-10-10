@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/comparison-result.schema.json",
+  "title": "CodeConvert ComparisonResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "sourceBundleId",
+    "targetBundleId",
+    "behaviorVerdict",
+    "verdictReason",
+    "dimensions"
+  ],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "kind": {"const": "codeconvert-comparison-result"},
+    "sourceBundleId": {"type": "string", "minLength": 1},
+    "targetBundleId": {"type": "string", "minLength": 1},
+    "behaviorVerdict": {
+      "$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/behaviorVerdict"
+    },
+    "verdictReason": {"type": "string", "minLength": 1},
+    "dimensions": {"$ref": "#/$defs/dimensions"}
+  },
+  "$defs": {
+    "diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "kind",
+        "criticality",
+        "sourceValueSummary",
+        "targetValueSummary",
+        "rule",
+        "evidenceRefs"
+      ],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["missing", "extra", "changed", "type-mismatch", "order-mismatch", "coverage-gap"]},
+        "criticality": {"enum": ["critical", "major", "minor", "informational"]},
+        "sourceValueSummary": {"type": ["string", "null"]},
+        "targetValueSummary": {"type": ["string", "null"]},
+        "rule": {"type": "string", "minLength": 1},
+        "evidenceRefs": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "dimensionComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "applicable", "observed", "diffs"],
+      "properties": {
+        "status": {
+          "$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/dimensionStatus"
+        },
+        "applicable": {"type": "boolean"},
+        "observed": {"type": "boolean"},
+        "diffs": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/diff"}
+        }
+      }
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output", "filesystem", "processes", "registry", "network"],
+      "properties": {
+        "output": {"$ref": "#/$defs/dimensionComparison"},
+        "filesystem": {"$ref": "#/$defs/dimensionComparison"},
+        "processes": {"$ref": "#/$defs/dimensionComparison"},
+        "registry": {"$ref": "#/$defs/dimensionComparison"},
+        "network": {"$ref": "#/$defs/dimensionComparison"}
+      }
+    }
+  }
+}

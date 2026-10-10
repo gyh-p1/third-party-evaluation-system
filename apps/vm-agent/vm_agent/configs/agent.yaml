@@ -1,0 +1,25 @@
+server:
+  host: "127.0.0.1"
+  port: 9000
+
+storage:
+  workspaces_dir: "../../../../.codeconvert-state/workspaces"
+
+capabilities:
+  languages:
+    - python
+    - powershell
+    - c
+    - cpp
+    - go
+    - dotnet
+
+evidence:
+  max_output_bytes: 1048576
+  max_observed_files: 4096
+  max_file_bytes: 16777216
+  max_snapshot_bytes: 67108864
+
+security:
+  enable_token: false
+  token: "change-me"

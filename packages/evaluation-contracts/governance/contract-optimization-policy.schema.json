@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/evaluation/governance/contract-optimization-policy.schema.json",
+  "title": "Contract Optimization Policy",
+  "description": "人工批准的字段处置策略清单，是优化计划的唯一输入权威",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Policy Schema 版本"
+    },
+    "kind": {
+      "type": "string",
+      "const": "codeconvert-contract-optimization-policy",
+      "description": "文档类型标识"
+    },
+    "policyId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{2,63}$",
+      "description": "策略唯一标识，格式为小写字母+数字+连字符"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["draft", "approved", "rejected", "superseded"],
+      "description": "策略状态；只有 approved 可编译执行"
+    },
+    "baseCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$",
+      "description": "策略编写时的 Git HEAD commit"
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "schemas": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "maxItems": 6,
+          "description": "本次策略覆盖的 Schema 文件名列表"
+        },
+        "fieldKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9.-]*\\.schema\\.json::.+$"
+          },
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "本次策略覆盖的字段 key 列表（schema.json::fieldPath）"
+        },
+        "maxFields": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "单批最大字段数；retain/manual-review 可放宽至 100，modify 保持 <=15"
+        }
+      },
+      "required": ["schemas", "fieldKeys", "maxFields"],
+      "additionalProperties": false
+    },
+    "authority": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "description": "权威生产者模块名称"
+        },
+        "sourceFields": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "权威来源字段列表"
+        },
+        "authorityChain": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "权威链描述（从 Registry 到最终消费者的数据流）"
+        }
+      },
+      "required": ["owner", "sourceFields"],
+      "additionalProperties": false
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fieldKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9.-]*\\.schema\\.json::.+$"
+          },
+          "classification": {
+            "type": "string",
+            "enum": [
+              "authoritative", "validated-input", "projection",
+              "derived", "reference", "compatibility-read",
+              "diagnostic-only", "candidate-remove"
+            ]
+          },
+          "action": {
+            "type": "string",
+            "enum": ["retain", "delete", "project-only", "authority-move", "manual-review"]
+          },
+          "risk": {
+            "type": "string",
+            "enum": ["R0", "R1", "R2", "R3"]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "consumerDisposition": {
+            "type": "string",
+            "enum": ["resolved", "unresolved", "none"]
+          },
+          "replacement": {
+            "type": "string",
+            "description": "authority-move 时必填：替代的权威字段 key"
+          },
+          "operations": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "预定义操作 ID 列表（可空，由编译器生成）"
+          },
+          "requiredTests": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "verificationCommands": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "required": ["fieldKey", "classification", "action", "risk", "reason", "consumerDisposition"],
+        "allOf": [
+          {
+            "if": {
+              "properties": { "action": { "const": "authority-move" } }
+            },
+            "then": {
+              "required": ["replacement"]
+            }
+          },
+          {
+            "if": {
+              "properties": { "action": { "const": "delete" } }
+            },
+            "then": {
+              "properties": { "consumerDisposition": { "const": "resolved" } }
+            }
+          },
+          {
+            "if": {
+              "properties": { "risk": { "const": "R3" } }
+            },
+            "then": {
+              "properties": { "action": { "const": "manual-review" } }
+            }
+          }
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "verificationProfile": {
+      "type": "string",
+      "enum": ["evaluation-contract-full", "evaluation-contract-targeted", "schema-only"],
+      "description": "验证配置文件：full=完整门禁，targeted=定向测试，schema-only=仅Schema验证"
+    },
+    "commit": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "message": { "type": "string" }
+      },
+      "required": ["enabled"],
+      "additionalProperties": false,
+      "description": "提交策略；enabled=false 时不自动提交"
+    }
+  },
+  "required": ["schemaVersion", "kind", "policyId", "status", "baseCommit", "scope", "authority", "decisions", "verificationProfile", "commit"],
+  "additionalProperties": false
+}

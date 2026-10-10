@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "2.0",
+  "kind": "codeconvert-remote-batch-progress",
+  "batchId": "safe-remote-batch",
+  "registry": {
+    "path": "fixtures/safe-registry.json",
+    "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "workflowStatus": "running",
+  "activeCaseId": "safe-contract-case",
+  "cases": [
+    {
+      "caseId": "safe-contract-case",
+      "ordinal": 1,
+      "workflowStatus": "active",
+      "workflowPhase": "controller-running",
+      "terminalReason": null,
+      "attemptCount": 1,
+      "repairRounds": 0,
+      "artifactPath": "safe/target.txt",
+      "reportPath": null,
+      "controllerAttempts": [
+        {
+          "attemptNumber": 1,
+          "controllerJobId": "safe-controller-job",
+          "jobStatus": "RUNNING",
+          "jobPhase": "target-running",
+          "reportPath": null,
+          "resultPath": null,
+          "submittedAt": "2026-07-16T00:00:00.000Z",
+          "completedAt": null
+        }
+      ],
+      "lastError": null
+    }
+  ]
+}

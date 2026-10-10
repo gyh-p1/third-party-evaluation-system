@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-comparison-result",
+  "sourceBundleId": "evb-safe-source",
+  "targetBundleId": "evb-safe-target",
+  "behaviorVerdict": "matched",
+  "verdictReason": "The applicable output evidence matched, including the expected nonzero exit code.",
+  "dimensions": {
+    "output": {"status": "matched", "applicable": true, "observed": true, "diffs": []},
+    "filesystem": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []},
+    "processes": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []},
+    "registry": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []},
+    "network": {"status": "not-applicable", "applicable": false, "observed": false, "diffs": []}
+  }
+}

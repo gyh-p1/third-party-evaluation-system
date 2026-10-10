@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-baseline-reference",
+  "artifactHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "inputProfileHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "artifactLanguage": "python",
+  "os": "windows",
+  "arch": "x64",
+  "snapshot": "CodeConvert-WindowsAgent-ToolchainBase-20260708-final",
+  "toolchainFingerprint": {},
+  "collectorVersion": "1.0.0",
+  "agentVersion": "0.3.0"
+}

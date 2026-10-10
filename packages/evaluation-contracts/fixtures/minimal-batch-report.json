@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "codeconvert-remote-batch-report",
+  "batchId": "safe-remote-batch",
+  "acceptanceProfile": {
+    "profileId": "single-file-100",
+    "scope": "single-file",
+    "minimumCaseCount": 100,
+    "minimumSyntaxCorrectnessRate": 0.95,
+    "minimumFunctionalCorrectnessRate": 0.85
+  },
+  "denominatorPolicy": "all-registered-cases",
+  "registeredCaseCount": 100,
+  "completedCaseCount": 0,
+  "overallVerdict": "incomplete",
+  "metrics": {
+    "syntaxCorrectness": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0.95,
+      "meetsThreshold": false
+    },
+    "functionalCorrectness": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0.85,
+      "meetsThreshold": false
+    },
+    "evaluableFunctionalCorrectness": {
+      "numerator": 0,
+      "denominator": 0,
+      "threshold": 0.85,
+      "meetsThreshold": false
+    },
+    "runnableRate": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0,
+      "meetsThreshold": true
+    },
+    "deliverableRate": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0.85,
+      "meetsThreshold": false
+    },
+    "environmentBlockedRate": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0,
+      "meetsThreshold": true
+    },
+    "firstAttemptFunctionalCorrectness": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0.85,
+      "meetsThreshold": false
+    },
+    "repairGainRate": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0,
+      "meetsThreshold": true
+    },
+    "repairRegressionRate": {
+      "numerator": 0,
+      "denominator": 100,
+      "threshold": 0,
+      "meetsThreshold": true
+    }
+  },
+  "evidenceIssues": [],
+  "cases": [],
+  "slices": {
+    "languageDirections": [],
+    "platformDirections": [],
+    "capabilities": []
+  },
+  "defectClusters": [],
+  "repairEffectiveness": {
+    "firstAttemptFunctionalCount": 0,
+    "finalFunctionalCount": 0,
+    "gainedCaseIds": [],
+    "regressedCaseIds": [],
+    "resolvedCriticalDefects": 0,
+    "remainingCriticalDefects": 0,
+    "introducedCriticalDefects": 0,
+    "totalDiagnosticDelta": null,
+    "averageDiagnosticDelta": null
+  }
+}

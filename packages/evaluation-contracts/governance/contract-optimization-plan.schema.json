@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/evaluation/governance/contract-optimization-plan.schema.json",
+  "title": "Contract Optimization Plan",
+  "description": "编译后的确定性执行计划，是 apply 命令的唯一输入",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "kind": {
+      "type": "string",
+      "const": "codeconvert-contract-optimization-plan"
+    },
+    "planId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{2,63}$"
+    },
+    "sourcePolicyId": {
+      "type": "string",
+      "description": "编译来源的策略 ID"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["compiled", "stale", "executing", "completed", "failed"]
+    },
+    "baseCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "compiledAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "fileSnapshots": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "description": "受影响文件的 SHA-256 快照映射"
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^op-[0-9]{3}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "remove-schema-property",
+              "remove-schema-required",
+              "remove-json-property",
+              "remove-type-member",
+              "remove-object-literal-property",
+              "replace-property-read",
+              "replace-property-source",
+              "add-schema-rejection-test",
+              "add-absence-assertion",
+              "update-inventory-count",
+              "remove-authority-row",
+              "update-candidate-card",
+              "update-generated-markdown-section"
+            ]
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "selector": {
+            "type": "string",
+            "minLength": 1,
+            "description": "精确选择器：JSON Pointer、TS 成员路径或 Markdown 区段名"
+          },
+          "expectedMatches": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "期望匹配次数；0 表示 already-applied"
+          },
+          "expectedBefore": {},
+          "expectedAfter": {},
+          "fileSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": ["id", "kind", "file", "selector", "expectedMatches", "fileSha256"],
+        "additionalProperties": false
+      }
+    },
+    "authorityClusters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "clusterId": {
+            "type": "string",
+            "pattern": "^cluster-[0-9]{3}$"
+          },
+          "authorityField": {
+            "type": "string"
+          },
+          "dependentFields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "operations": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "required": ["clusterId", "authorityField", "dependentFields", "operations"],
+        "additionalProperties": false
+      }
+    },
+    "verificationProfile": {
+      "type": "string",
+      "enum": ["evaluation-contract-full", "evaluation-contract-targeted", "schema-only"]
+    },
+    "commit": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "message": { "type": "string" }
+      },
+      "required": ["enabled"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["schemaVersion", "kind", "planId", "status", "baseCommit", "compiledAt", "fileSnapshots", "operations", "authorityClusters", "verificationProfile", "commit"],
+  "additionalProperties": false
+}

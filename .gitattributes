@@ -1,0 +1,3 @@
+# 需求：安装/卸载脚本必须在 Linux/macOS 上以 LF 检出，否则 shebang 失效
+infra/remote-stack/*.sh text eol=lf
+infra/remote-stack/templates/*.service text eol=lf

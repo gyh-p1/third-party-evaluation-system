@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/baseline-reference.schema.json",
+  "title": "CodeConvert BaselineReference",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "artifactHash",
+    "inputProfileHash",
+    "artifactLanguage",
+    "os",
+    "arch",
+    "snapshot",
+    "toolchainFingerprint",
+    "collectorVersion",
+    "agentVersion"
+  ],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "kind": {"const": "codeconvert-baseline-reference"},
+    "artifactHash": {"$ref": "#/$defs/digest"},
+    "inputProfileHash": {"$ref": "#/$defs/digest"},
+    "artifactLanguage": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9+.-]*$"
+    },
+    "os": {"enum": ["windows", "linux", "macos"]},
+    "arch": {"enum": ["x64", "x86", "arm64", "arm", "mips"]},
+    "snapshot": {"type": "string", "minLength": 1},
+    "toolchainFingerprint": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+      "additionalProperties": {"type": "string"}
+    },
+    "collectorVersion": {"$ref": "#/$defs/semanticVersion"},
+    "agentVersion": {"$ref": "#/$defs/semanticVersion"}
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "semanticVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
+    }
+  }
+}

@@ -1,0 +1,124 @@
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
+
+from remote_host_controller.app.services.job_service import (
+    ControllerBusyError,
+    ControllerNotReadyError,
+)
+
+router = APIRouter()
+
+
+def _job_service(request: Request):
+    return request.app.state.job_service
+
+
+@router.post("/jobs")
+async def create_job(
+    request: Request,
+    file: UploadFile = File(...),
+    case_id: str = Form(..., alias="caseId"),
+    target_os: str = Form(..., alias="targetOs"),
+    target_lang: str = Form(..., alias="targetLang"),
+):
+    if file.filename is None or not file.filename.endswith(".zip"):
+        raise HTTPException(status_code=400, detail="comparison_capsule.zip is required")
+    content = await file.read()
+    try:
+        result = _job_service(request).submit_comparison_capsule(
+            capsule_bytes=content,
+            case_id=case_id,
+            target_os=target_os,
+            target_lang=target_lang,
+        )
+        if result.get("jobStatus") == "QUEUED":
+            return JSONResponse(status_code=202, content=result)
+        return result
+    except ControllerBusyError as exc:
+        raise HTTPException(status_code=409, detail="controller_busy") from exc
+    except ControllerNotReadyError as exc:
+        raise HTTPException(status_code=503, detail="controller_not_ready") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}")
+def get_job(request: Request, job_id: str):
+    try:
+        return _canonical_state(_job_service(request).get_state(job_id))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/report")
+def get_job_report(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_report(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_report_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/report.md")
+def get_job_human_report(request: Request, job_id: str):
+    try:
+        content = _job_service(request).get_human_report(job_id)
+        return Response(content=content, media_type="text/markdown; charset=utf-8")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_human_report_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/evidence/{role}")
+def get_evidence_bundle(request: Request, job_id: str, role: str):
+    try:
+        return _job_service(request).get_evidence_bundle(job_id, role)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="evidence_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/comparison")
+def get_comparison_result(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_comparison_result(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="comparison_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/functional-assessment")
+def get_functional_assessment(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_functional_assessment(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="functional_assessment_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/logs", response_class=PlainTextResponse)
+def get_job_logs(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_logs(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_logs_not_found") from exc
+
+
+def _canonical_state(state: dict) -> dict:
+    return {
+        "jobId": state.get("job_id"),
+        "caseId": state.get("case_id"),
+        "targetOs": state.get("target_os"),
+        "targetLang": state.get("target_lang"),
+        "runnerAssignments": state.get("runner_assignments") or {
+            "source": state.get("selected_runner"),
+            "target": state.get("selected_runner"),
+        },
+        "executionStrategy": state.get("execution_strategy") or (
+            "same-runner" if state.get("selected_runner") else None
+        ),
+        "currentRole": state.get("current_role"),
+        "jobStatus": state.get("status"),
+        "jobPhase": state.get("jobPhase") or state.get("phase"),
+        "createdAt": state.get("created_at"),
+        "updatedAt": state.get("updated_at"),
+        "message": state.get("message"),
+        "lastError": state.get("last_error"),
+    }
