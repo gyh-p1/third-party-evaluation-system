@@ -29,3 +29,6 @@ infra/remote-stack/macos-x64/
 .pytest_cache/
 .DS_Store
 Thumbs.db
+
+# 一次性提交信息草稿（勿入库）
+.commitmsg.txt

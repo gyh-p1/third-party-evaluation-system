@@ -1,0 +1,5 @@
+chore: stop tracking the one-off commit message draft
+
+.commitmsg.txt was a scratch file used to pass the previous commit message to
+git on Windows without shell quoting problems. It was committed by mistake in
+e739cdc. Removed from tracking and added to .gitignore.
