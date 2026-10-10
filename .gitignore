@@ -23,12 +23,14 @@ infra/remote-stack/macos-x64/
 # 本次剥离时的旧占位内容备份（确认后删除）
 .migration-backup/
 
+# 一次性提交信息草稿（勿入库）
+.commitmsg.txt
+.cmsg*.txt
+*.commitmsg
+
 # 本地工具与编辑器噪声
 .cline/
 .claude/
 .pytest_cache/
 .DS_Store
 Thumbs.db
-
-# 一次性提交信息草稿（勿入库）
-.commitmsg.txt
