@@ -60,19 +60,47 @@
 | `__pycache__` / `.pytest_cache` / `.codeconvert-state` / `.cline` | 缓存与运行状态 |
 | 转换样本、凭据 | 不属于评估栈 |
 
-## 5. ⚠️ 迁移后必须核对的事项
+## 5. 部署前须核对的事项
 
-1. **配置里的环境坐标是当时的取值，未必等于现役**。
-   `apps/remote-controller/remote_host_controller/configs/vm_profiles.yaml` 记录的 `snapshot` 为
-   `CC-Eval-*-8Lang-R10` / `CC-Eval-Mac-7Lang-R2`，而现役基线（能力矩阵）是
-   `CC-Eval-Linux-8Lang-1.0.26` / `CC-Eval-Windows-8Lang-1.0.26` / `CC-Eval-Mac-7Lang-1.0.26-AutoLogin`。
-   **部署前必须以现役 `GET /api/runners` 为准逐项核对**，不得直接沿用本目录的取值。
-2. `security.token` 在快照中是占位值 `"change-me"`、`enable_token: false`（无真实凭据）。
-   部署时按运行环境另行配置，**不要把真实令牌写入版本库**。
-3. `storage.jobs_dir` / `workspaces_dir` 指向旧仓库相对路径 `../../../../.codeconvert-state/…`，
-   重新部署时需按新布局调整。
-4. 四个安装入口在 `infra/remote-stack/`：
-   `install-controller.ps1`、`install-agent-windows.ps1`、`install-agent-linux.sh`、`install-agent-macos.sh`。
+### 5.1 runner 档案已按现役事实更新（2026-10-10）
+
+`apps/remote-controller/remote_host_controller/configs/vm_profiles.yaml` 原本取自更早时点，
+其 `snapshot` 与 `supported_languages` 与现役不符。已按 `GET /api/runners` 实时返回更正，并**逐字段交叉核对通过**：
+
+| runner | snapshot（现役基线） | 语言数 |
+|---|---|---:|
+| `linux-vm-agent-x64` | `CC-Eval-Linux-8Lang-1.0.26` | 7 |
+| `windows-vm-agent-x64` | `CC-Eval-Windows-8Lang-1.0.26` | 7 |
+| `macos-vm-agent-x64` | `CC-Eval-Mac-7Lang-1.0.26-AutoLogin` | 7 |
+
+核对字段：`snapshot` / `supported_languages` / `target_os` / `target_arch` / `selection_priority` / `supports_snapshot_rollback`，
+三者**全部一致**。核对时用的是当时的实时响应，**重新部署前仍应以该次 `GET /api/runners` 为准复核**——
+runner 名称、快照与就绪状态都可能变化。
+
+### 5.2 本次同时更正的配置问题
+
+| 问题 | 处理 |
+|---|---|
+| `vm_profiles.yaml` 中 **`macos` 键重复**（YAML 静默保留后者，其 `enabled: false` 覆盖了前者的完整档案） | 合并为**单一** `macos` 档案；重复键是危险写法，已消除 |
+| `macos.enabled` 与现役不符 | 现役 macOS runner 为 READY 且登记 ruby，已置 `enabled: true` |
+| `linux` / `windows` 的 `supported_languages` 缺 `ruby` | 已补入（现役三台均登记 ruby） |
+| `controller.yaml` 的 `security` 块含 `token: "change-me"` 与 `enable_token` | **该版本 `load_settings()` 根本不读取 `security` 块**，属死配置；已移除并注明。鉴权若需要须先在代码实现，改本文件无效 |
+
+### 5.3 仍需按部署环境调整
+
+1. **路径**：`controller.yaml` 的 `storage.jobs_dir` 与 `agent.yaml` 的 `storage.workspaces_dir` 仍是
+   相对路径 `../../../../.codeconvert-state/…`（相对各自配置文件所在目录解析）。
+   可用环境变量 `CODECONVERT_STATE_ROOT` 覆盖状态根。
+2. **`vm.vmrun_path`**：`C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe` 为固定路径，按实际安装位置调整。
+3. **VM 宿主坐标**：`vmx_path`（如 `D:\Ubuntu\Ubuntu 64 位.vmx`）与三个 `agent_url` 是当时取值，按实际环境核对。
+4. **口令**：VMware 口令只经环境变量 `CODECONVERT_VMWARE_PASSWORD` 提供，**不入版本库**。
+5. **`vm_profiles.yaml` 的额外字段**（`vm_name` / `vmx_path` / `snapshot`）只被 Controller 的 VM 生命周期使用；
+   **`GET /api/runners` 的实时值才是 runner 能力的权威口径**，本文件是它的部署输入。
+
+### 5.4 安装入口
+
+四个角色入口在 `infra/remote-stack/`：
+`install-controller.ps1`、`install-agent-windows.ps1`、`install-agent-linux.sh`、`install-agent-macos.sh`。
 
 ## 6. 相关文档
 

@@ -1,8 +1,17 @@
+# VM Agent 配置（agent.yaml）
+#
+# 消费者：vm_agent/app/config.py :: load_settings()
+# 读取字段：server.host / server.port / storage.workspaces_dir /
+#           capabilities.languages / evidence.max_*
+#
+# capabilities.languages 依据 2026-10-10 GET /api/runners 的 supportedLanguages，
+# 三台现役 runner 均为 python, powershell, c, cpp, go, dotnet, ruby。
 server:
   host: "127.0.0.1"
   port: 9000
 
 storage:
+  # 相对路径按本文件所在目录解析；也可用环境变量 CODECONVERT_STATE_ROOT 覆盖状态根。
   workspaces_dir: "../../../../.codeconvert-state/workspaces"
 
 capabilities:
@@ -13,13 +22,10 @@ capabilities:
     - cpp
     - go
     - dotnet
+    - ruby
 
 evidence:
   max_output_bytes: 1048576
   max_observed_files: 4096
   max_file_bytes: 16777216
   max_snapshot_bytes: 67108864
-
-security:
-  enable_token: false
-  token: "change-me"

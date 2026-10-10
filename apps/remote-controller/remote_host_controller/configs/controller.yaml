@@ -1,13 +1,19 @@
+# Controller 配置（controller.yaml）
+#
+# 消费者：remote_host_controller/app/core/config.py :: load_settings()
+# 读取字段：server.host / server.port / storage.jobs_dir / runner.mode /
+#           vm.* / timeouts.* / comparison
+#
+# 注意：本版本 load_settings() **不读取 security 块**，故不在此保留 token 之类的
+# 死配置（原快照中的 security.token: "change-me" 从未被消费）。鉴权若需要，
+# 须先在代码中实现，不能靠改本文件生效。
 server:
   host: "0.0.0.0"
   port: 8443
 
 storage:
+  # 相对路径按本文件所在目录解析；也可用环境变量 CODECONVERT_STATE_ROOT 覆盖状态根。
   jobs_dir: "../../../../.codeconvert-state/jobs"
-
-security:
-  enable_token: false
-  token: "change-me"
 
 runner:
   mode: "agent"
@@ -18,6 +24,7 @@ vm:
   startup_prepare: true
   cleanup_attempts: 3
   cleanup_retry_seconds: 5
+  # 部署时按实际安装位置调整；口令只经环境变量提供，不入版本库。
   vmrun_path: "C:\\Program Files (x86)\\VMware\\VMware Workstation\\vmrun.exe"
   vmrun_password_env: "CODECONVERT_VMWARE_PASSWORD"
 

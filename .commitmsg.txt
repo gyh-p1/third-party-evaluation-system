@@ -1,0 +1,34 @@
+fix(config): align runner profiles with the live 1.0.26 deployment
+
+vm_profiles.yaml was carried over from an earlier point in time and did not
+match the current deployment. Refreshed against GET /api/runners and
+cross-checked field by field.
+
+Corrections:
+  - snapshot:
+      CC-Eval-Linux-8Lang-R10            -> CC-Eval-Linux-8Lang-1.0.26
+      CC-Eval-Windows-8Lang-R10          -> CC-Eval-Windows-8Lang-1.0.26
+      CC-Eval-Mac-7Lang-R2               -> CC-Eval-Mac-7Lang-1.0.26-AutoLogin
+  - linux/windows supported_languages: added ruby (all three runners
+    advertise python, powershell, c, cpp, go, dotnet, ruby)
+  - macos: removed a duplicate `macos:` key. YAML silently keeps the last
+    definition, so the second block (enabled: false, no id/snapshot) was
+    overriding the complete profile above it. Merged into one profile,
+    enabled: true, matching the READY macos runner.
+
+controller.yaml:
+  - removed the `security` block. load_settings() in this version never
+    reads it, so security.token/"change-me" was dead configuration. If
+    authentication is wanted it has to be implemented in code first.
+
+agent.yaml:
+  - capabilities.languages: added ruby to match the live runners.
+
+Verified: all three files parse as YAML; snapshot, supported_languages,
+target_os, target_arch, selection_priority and supports_snapshot_rollback
+match GET /api/runners for every runner.
+
+Still environment specific and intentionally left for deployment time:
+storage paths (relative to the old repo layout), vm.vmrun_path, vmx_path,
+agent_url. The VMware password is supplied only via the
+CODECONVERT_VMWARE_PASSWORD environment variable.
