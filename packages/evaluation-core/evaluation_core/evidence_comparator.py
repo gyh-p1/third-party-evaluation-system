@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import json
 import re
-from collections import Counter
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -328,6 +329,13 @@ def compare_output_dimension(
     diffs.extend(stderr_diffs)
 
     if not diffs and not comparison_incomplete:
+        if _output_is_degenerate(source_exec, target_exec):
+            # Both sides produced no observable output at all (empty stdout and
+            # stderr). Equal-but-empty streams compare equal trivially, but they
+            # cannot corroborate a behavioural match — e.g. a driver that fed the
+            # wrong argv so the program never ran — so this is insufficient to
+            # declare `matched`.
+            return {"status": "inconclusive", "applicable": True, "observed": False, "diffs": []}
         return {"status": "matched", "applicable": True, "observed": True, "diffs": []}
 
     # semantic-match: diffs exist but none are critical or major
@@ -369,6 +377,36 @@ def _stream_comparison_incomplete(
     )
 
 
+def _stream_is_empty(stream: dict[str, Any]) -> bool:
+    if stream.get("normalizedText"):
+        return False
+    if stream.get("structuredValue") is not None:
+        return False
+    return not (stream.get("sizeBytes") or 0)
+
+
+def _output_is_degenerate(
+    source_exec: dict[str, Any],
+    target_exec: dict[str, Any],
+) -> bool:
+    """True when neither side produced any observable stdout/stderr.
+
+    Two empty streams trivially compare equal, which would otherwise be
+    reported as ``matched``. Guarding against that observation-insufficiency
+    stops an empty-vs-empty run from being mistaken for a verified behavioural
+    match (the false-positive class seen in dataset-2 D2-029).
+    """
+    return all(
+        _stream_is_empty(stream)
+        for stream in (
+            source_exec.get("stdout", {}),
+            source_exec.get("stderr", {}),
+            target_exec.get("stdout", {}),
+            target_exec.get("stderr", {}),
+        )
+    )
+
+
 # ── Bundle Comparison ───────────────────────────────────────────────
 
 
@@ -400,7 +438,9 @@ def compare_observation_dimension(
     if dimension == "filesystem":
         diffs = _compare_filesystem_events(source.get("events", []), target.get("events", []), policy, options)
     elif dimension == "processes":
-        diffs = _compare_process_events(source.get("events", []), target.get("events", []), policy)
+        return _compare_process_dimension(source.get("events", []), target.get("events", []), policy)
+    elif dimension == "network":
+        diffs = _compare_network_events(source.get("events", []), target.get("events", []), policy)
     else:
         return _not_observed_dim()
 
@@ -518,95 +558,85 @@ def _matches_patterns(path: str, patterns: list[str]) -> bool:
     return False
 
 
-def _compare_process_events(
+def _process_depth(event: dict[str, Any], by_ref: dict[str, dict[str, Any]]) -> int:
+    """Topology role: ancestor count up to the root; sampling ids carry no business meaning."""
+    depth = 0
+    parent_ref = event.get("data", {}).get("parentProcessIdRef")
+    visited: set[str] = set()
+    while parent_ref and parent_ref not in visited:
+        visited.add(parent_ref)
+        depth += 1
+        parent = by_ref.get(parent_ref)
+        if parent is None:
+            break
+        parent_ref = parent.get("data", {}).get("parentProcessIdRef")
+    return depth
+
+
+def _process_records(events: list[dict[str, Any]], command_field: str) -> list[dict[str, Any]]:
+    by_ref = {
+        e.get("data", {}).get("processIdRef"): e
+        for e in events if e.get("data", {}).get("processIdRef")
+    }
+    records: list[dict[str, Any]] = []
+    for event in events:
+        data = event.get("data", {})
+        if data.get("parentProcessIdRef") is None:
+            continue  # root (driver) is identical both sides; not a behavioral child
+        image = data.get("normalizedImagePath") or data.get("imageName") or ""
+        command = data.get(command_field) or ""
+        records.append({
+            "key": (str(image).lower(), str(command), _process_depth(event, by_ref)),
+            "exitCode": data.get("exitCode"),
+            "termination": str(data.get("terminationReason", "unknown")),
+        })
+    return records
+
+
+def _compare_process_dimension(
     source_events: list[dict[str, Any]],
     target_events: list[dict[str, Any]],
     policy: dict[str, Any],
-) -> list[dict[str, Any]]:
-    command_field = "normalizedCommandLine" if policy.get("commandLineMode", "normalized") == "normalized" else "commandLine"
+) -> dict[str, Any]:
+    # §4: processes reach `mismatched` only via a positive conflict (exit code) on a PAIRED
+    # process. Presence/absence is sampling jitter (§3) in either direction, never a FAIL;
+    # it is recorded as info and feeds observation sufficiency (C3/C4).
+    command_field = ("normalizedCommandLine"
+                     if policy.get("commandLineMode", "normalized") == "normalized" else "commandLine")
+    src_by_key: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    tgt_by_key: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    for record in _process_records(source_events, command_field):
+        src_by_key[record["key"]].append(record)
+    for record in _process_records(target_events, command_field):
+        tgt_by_key[record["key"]].append(record)
 
-    def signature(event: dict[str, Any]) -> tuple[str, str, int | None, str]:
-        data = event.get("data", {})
-        return (
-            str(data.get("imageName", "")).lower(),
-            str(data.get(command_field, "")),
-            data.get("exitCode"),
-            str(data.get("terminationReason", "unknown")),
-        )
-
-    def children(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [
-            event for event in events
-            if event.get("data", {}).get("parentProcessIdRef") is not None
-        ]
-
-    source_children = children(source_events)
-    target_children = children(target_events)
-    ordering = policy.get("ordering", "causal")
-
-    def causal_signature(
-        event: dict[str, Any],
-        events: list[dict[str, Any]],
-    ) -> tuple[tuple[tuple[str, str, int | None, str], ...], tuple[str, str, int | None, str]]:
-        by_ref = {
-            item.get("data", {}).get("processIdRef"): item
-            for item in events
-            if item.get("data", {}).get("processIdRef")
-        }
-        ancestors: list[tuple[str, str, int | None, str]] = []
-        parent_ref = event.get("data", {}).get("parentProcessIdRef")
-        visited: set[str] = set()
-        while parent_ref and parent_ref not in visited:
-            visited.add(parent_ref)
-            parent = by_ref.get(parent_ref)
-            if parent is None:
-                break
-            grandparent_ref = parent.get("data", {}).get("parentProcessIdRef")
-            if grandparent_ref is None:
-                break
-            ancestors.append(signature(parent))
-            parent_ref = grandparent_ref
-        ancestors.reverse()
-        return tuple(ancestors), signature(event)
-
-    def comparison_signature(
-        event: dict[str, Any],
-        events: list[dict[str, Any]],
-    ) -> Any:
-        if ordering == "ignored":
-            return signature(event)
-        return causal_signature(event, events)
-
-    if ordering == "strict":
-        source_order = [comparison_signature(event, source_events) for event in source_children]
-        target_order = [comparison_signature(event, target_events) for event in target_children]
-        if source_order != target_order and Counter(source_order) == Counter(target_order):
-            return [build_diff(
-                path="observations.processes.children",
-                kind="order-mismatch",
-                criticality="major",
-                source_summary=" -> ".join(_format_process_signature(item) for item in source_order),
-                target_summary=" -> ".join(_format_process_signature(item) for item in target_order),
-                rule="process-child-strict-order",
-                evidence_refs=["observations/processes"],
-            )]
-
-    def signatures(events: list[dict[str, Any]]) -> Counter[Any]:
-        result: Counter[Any] = Counter()
-        for event in children(events):
-            result[comparison_signature(event, events)] += 1
-        return result
-
-    source_counter = signatures(source_events)
-    target_counter = signatures(target_events)
     diffs: list[dict[str, Any]] = []
-    for signature, count in (source_counter - target_counter).items():
-        for _ in range(count):
-            diffs.append(_process_diff("missing", signature, source=True))
-    for signature, count in (target_counter - source_counter).items():
-        for _ in range(count):
-            diffs.append(_process_diff("extra", signature, source=False))
-    return diffs
+    paired = 0
+    for key in set(src_by_key) | set(tgt_by_key):
+        s_list, t_list = src_by_key.get(key, []), tgt_by_key.get(key, [])
+        for s_rec, t_rec in zip(s_list, t_list):
+            paired += 1
+            if (s_rec["exitCode"] is not None and t_rec["exitCode"] is not None
+                    and s_rec["termination"] != "unknown" and t_rec["termination"] != "unknown"
+                    and s_rec["exitCode"] != t_rec["exitCode"]):
+                diffs.append(build_diff(
+                    path="observations.processes.children", kind="changed", criticality="major",
+                    source_summary=f"{_format_process_key(key)} exit={s_rec['exitCode']}",
+                    target_summary=f"{_format_process_key(key)} exit={t_rec['exitCode']}",
+                    rule="process-exit-code-conflict", evidence_refs=["observations/processes"],
+                ))
+        for _ in s_list[len(t_list):]:
+            diffs.append(_process_unpaired_diff(key, source=True))
+        for _ in t_list[len(s_list):]:
+            diffs.append(_process_unpaired_diff(key, source=False))
+
+    if any(d["criticality"] == "major" for d in diffs):
+        status = "mismatched"
+    elif paired > 0:
+        status = "matched"
+    else:
+        status = "inconclusive"  # observed processes but nothing comparable both sides (C3)
+    return {"status": status, "applicable": True, "observed": True, "diffs": diffs}
 
 
 def _effect_diff(
@@ -634,32 +664,144 @@ def _event_summary(event: dict[str, Any] | None) -> str | None:
     return f"{event.get('eventType')}:{data.get('relativePath')}:{data.get('digestAfter') or data.get('digestBefore')}"
 
 
-def _format_process_signature(signature: Any) -> str:
-    if (
-        isinstance(signature, tuple)
-        and len(signature) == 2
-        and isinstance(signature[0], tuple)
-        and isinstance(signature[1], tuple)
-    ):
-        ancestors, process = signature
-        chain = [item[0] for item in ancestors] + [process[0]]
-        return " > ".join(chain)
-    if isinstance(signature, tuple):
-        return " | ".join(str(value) for value in signature)
-    return str(signature)
+def _format_process_key(key: tuple[str, str, int]) -> str:
+    image, command, depth = key
+    return f"{image} | {command} | depth={depth}"
 
 
-def _process_diff(kind: str, signature: Any, *, source: bool) -> dict[str, Any]:
-    summary = _format_process_signature(signature)
+def _process_unpaired_diff(key: Any, *, source: bool) -> dict[str, Any]:
+    # Sampling jitter (§3): a child seen on one side only. Recorded as info — never a FAIL.
+    summary = _format_process_key(key)
     return build_diff(
         path="observations.processes.children",
-        kind=kind,
-        criticality="major",
+        kind="missing" if source else "extra",
+        criticality="info",
         source_summary=summary if source else None,
         target_summary=None if source else summary,
-        rule="process-child-semantic",
+        rule="process-sampling-unpaired",
         evidence_refs=["observations/processes"],
     )
+
+
+# ── Network Dimension (C2) ──────────────────────────────────────────
+#
+# Target-address classification is the highest-value product of the network
+# dimension: it answers the safety-boundary question "did this run touch a
+# non-lab target?" automatically, and it is also what C7's isolation
+# consistency check consumes. Collection only OBSERVES; it never initiates a
+# connection, and observing loopback traffic does NOT prove the network was
+# isolated (that is C7's attestation, not this).
+
+_NETWORK_EVENT_FIELDS = {
+    "network.connect": ("targetAddress", "targetPort"),
+    "network.listen": ("bindAddress", "bindPort"),
+    "network.accept": ("peerAddress", "peerPort"),
+}
+
+
+def classify_network_target(address: str | None) -> str:
+    """Classify a network target for safety reasoning.
+
+    Returns ``loopback`` / ``private`` / ``public`` / ``special`` / ``unknown``.
+    A bare hostname that was not resolved to an IP is ``unknown`` — we never
+    guess that an unresolved name is safe; the collector is expected to record
+    the resolved address when one exists.
+    """
+    if not address:
+        return "unknown"
+    text = str(address).strip().strip("[]")
+    if "%" in text:  # drop IPv6 zone id, e.g. fe80::1%eth0
+        text = text.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return "unknown"
+    if ip.is_loopback:
+        return "loopback"
+    if ip.is_unspecified or ip.is_multicast or ip.is_reserved or ip.is_link_local:
+        return "special"
+    if ip.is_private:
+        return "private"
+    return "public"
+
+
+def _network_records(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for event in events:
+        event_type = event.get("eventType", "")
+        fields = _NETWORK_EVENT_FIELDS.get(event_type)
+        if fields is None:
+            continue  # ignore event kinds this comparator does not model
+        data = event.get("data", {})
+        address = data.get(fields[0])
+        port = data.get(fields[1])
+        classification = classify_network_target(address)
+        records.append({
+            "key": (event_type, classification, port),
+            "classification": classification,
+            "address": address,
+            "port": port,
+            "result": str(data.get("result", "unknown")),
+        })
+    return records
+
+
+def _network_diff(record: dict[str, Any], kind: str, *, source: bool) -> dict[str, Any]:
+    event_type, classification, port = record["key"]
+    # Reaching a PUBLIC (non-lab) target that the other side did not is a real,
+    # safety-relevant behavioral difference; loopback/private/special variance is
+    # treated as minor dialect/ephemeral noise.
+    criticality = "major" if classification == "public" else "minor"
+    summary = f"{event_type} {classification}:{record['address']}:{port} ({record['result']})"
+    return build_diff(
+        path=f"observations.network.{classification}",
+        kind=kind,
+        criticality=criticality,
+        source_summary=summary if source else None,
+        target_summary=None if source else summary,
+        rule="network-side-effect",
+        evidence_refs=["observations/network"],
+    )
+
+
+def _compare_network_events(
+    source_events: list[dict[str, Any]],
+    target_events: list[dict[str, Any]],
+    policy: dict[str, Any],
+) -> list[dict[str, Any]]:
+    # Unlike processes, network effects are NOT sampled — presence/absence is a
+    # real signal — so this uses set comparison keyed by (eventType, target
+    # classification, port). Ephemeral source ports never appear in a connect
+    # target, so they cannot create spurious diffs.
+    src_by_key: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    tgt_by_key: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    for record in _network_records(source_events):
+        src_by_key[record["key"]].append(record)
+    for record in _network_records(target_events):
+        tgt_by_key[record["key"]].append(record)
+
+    diffs: list[dict[str, Any]] = []
+    for key in sorted(set(src_by_key) | set(tgt_by_key)):
+        s_list, t_list = src_by_key.get(key, []), tgt_by_key.get(key, [])
+        # A connect reached on both sides but with a differing result (succeeded
+        # vs refused) is a positive behavioral conflict.
+        for s_rec, t_rec in zip(s_list, t_list):
+            if s_rec["result"] != t_rec["result"] and "unknown" not in (s_rec["result"], t_rec["result"]):
+                _, classification, _port = key
+                diffs.append(build_diff(
+                    path=f"observations.network.{classification}",
+                    kind="changed",
+                    criticality="major" if classification == "public" else "minor",
+                    source_summary=f"{key[0]} {classification} result={s_rec['result']}",
+                    target_summary=f"{key[0]} {classification} result={t_rec['result']}",
+                    rule="network-result-conflict",
+                    evidence_refs=["observations/network"],
+                ))
+        for rec in s_list[len(t_list):]:
+            diffs.append(_network_diff(rec, "missing", source=True))
+        for rec in t_list[len(s_list):]:
+            diffs.append(_network_diff(rec, "extra", source=False))
+    return diffs
 
 
 def compare_bundles(

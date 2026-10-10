@@ -29,6 +29,8 @@ def test_summarize_evidence_coverage_all_applicable_matched():
         "matchedDimensions": 1,
         "mismatchedDimensions": 0,
         "inconclusiveDimensions": 0,
+        "sufficientDimensions": 1,
+        "insufficiencyReasons": [],
         "coverageRatio": 1.0,
     }
 
@@ -50,8 +52,35 @@ def test_summarize_evidence_coverage_counts_partial_and_not_observed():
         "matchedDimensions": 1,
         "mismatchedDimensions": 1,
         "inconclusiveDimensions": 1,
+        "sufficientDimensions": 1,
+        "insufficiencyReasons": [
+            "filesystem: not-observed — insufficient to decide this dimension",
+            "processes: partial — insufficient to decide this dimension",
+        ],
         "coverageRatio": 2 / 3,
     }
+
+
+def test_summarize_evidence_coverage_empty_output_is_insufficient_not_matched():
+    # C3/C4: an observed-but-empty output dimension (comparator returns
+    # inconclusive) must not count as sufficient, and must surface a reason.
+    from evaluation_core.report_builder import summarize_evidence_coverage
+
+    dimensions = {
+        "output": {"status": "inconclusive", "applicable": True, "observed": False},
+        "filesystem": {"status": "not-applicable", "applicable": False, "observed": False},
+        "processes": {"status": "not-applicable", "applicable": False, "observed": False},
+        "registry": {"status": "not-applicable", "applicable": False, "observed": False},
+        "network": {"status": "not-applicable", "applicable": False, "observed": False},
+    }
+
+    coverage = summarize_evidence_coverage(dimensions)
+    assert coverage["matchedDimensions"] == 0
+    assert coverage["sufficientDimensions"] == 0
+    assert coverage["coverageRatio"] == 0.0
+    assert coverage["insufficiencyReasons"] == [
+        "output: inconclusive — insufficient to decide this dimension"
+    ]
 
 
 def _make_environment(*, contaminated=False, cleanup_passed=True, runner_state="READY") -> dict:
@@ -417,3 +446,79 @@ def test_build_failure_section_environment_category():
 
     f2 = build_failure_section("BUILD_FAILED", "code", "compilation error")
     assert f2["category"] == "code"
+
+
+def _minimal_report_3_0(isolation=None):
+    from evaluation_core.report_builder import (
+        build_evaluation_report_3_0,
+        build_outcome,
+        build_role_run,
+    )
+
+    def role(run_role):
+        return build_role_run(
+            run_role=run_role,
+            runtime={"os": "linux", "arch": "x64", "artifactLanguage": "cpp"},
+            runner={"runnerId": "linux-vm-agent-x64", "provider": "vmware-workstation",
+                    "vmName": "linux-eval", "baselineSnapshot": "CC-LinuxEval-R1"},
+            performed=True, evidence_bundle_ref=f"evidence/{run_role}.json",
+            preflight={"status": "PASSED", "attempts": 1, "failure": None},
+            cleanup={"status": "PASSED", "attempts": 1, "failure": None},
+            contaminated=False, runner_state_after="READY", failure=None,
+        )
+
+    source, target = role("source"), role("target")
+    return build_evaluation_report_3_0(
+        job_id="eval-iso", case_id="D2-108", job_status="COMPLETED",
+        job_phase="FINISHED", source_run=source, target_run=target,
+        comparison_ref="comparison/result.json",
+        outcome=build_outcome(
+            source_run=source, target_run=target,
+            run_verdict="runnable", code_verdict="passed", behavior_verdict="matched",
+            evidence_coverage={"applicableDimensions": 2, "observedDimensions": 2,
+                               "matchedDimensions": 2, "mismatchedDimensions": 0,
+                               "inconclusiveDimensions": 0, "coverageRatio": 1.0},
+            failure=None, verdict_reason="matched",
+        ),
+        artifacts=[], created_at="2026-10-10T00:00:00Z", isolation=isolation,
+    )
+
+
+def test_report_without_isolation_omits_the_field_and_validates():
+    report = _minimal_report_3_0(isolation=None)
+    assert "isolation" not in report
+    assert validate_evaluation_contract(report)["schemaVersion"] == "3.0"
+
+
+def test_report_with_verifiable_isolation_validates_and_permits():
+    from evaluation_core.isolation import build_isolation_section
+
+    attestation = {
+        "networkMode": "closed-lab", "egressPolicy": "deny-all-except-loopback",
+        "blockedRanges": ["0.0.0.0/0"], "allowedRanges": ["127.0.0.0/8"],
+        "verifiedBy": "iptables-save | sha256:" + "a" * 64,
+        "verifiedAt": "2026-10-10T08:29:02Z",
+        "verificationMethod": "post-run ruleset hash captured from inside the VM",
+    }
+    isolation = build_isolation_section(attestation, network_events=[])
+    report = _minimal_report_3_0(isolation=isolation)
+    assert validate_evaluation_contract(report)["schemaVersion"] == "3.0"
+    assert report["isolation"]["permitted"] is True
+
+
+def test_markdown_renders_isolation_block_with_egress_alarm():
+    from evaluation_core.isolation import build_isolation_section
+    from evaluation_core.report_builder import render_evaluation_report_markdown
+
+    attestation = {
+        "networkMode": "closed-lab", "egressPolicy": "deny-all-except-loopback",
+        "verifiedBy": "iptables-save | sha256:" + "b" * 64,
+        "verifiedAt": "2026-10-10T08:29:02Z",
+    }
+    connect = {"eventType": "network.connect", "sequence": 0, "timestampOffsetMs": 1,
+               "data": {"targetAddress": "10.9.1.6", "targetPort": 4444, "result": "succeeded"}}
+    isolation = build_isolation_section(attestation, network_events=[connect])
+    report = _minimal_report_3_0(isolation=isolation)
+    markdown = render_evaluation_report_markdown(report, None)
+    assert "## Network Isolation" in markdown
+    assert "EGRESS_POLICY_VIOLATION" in markdown

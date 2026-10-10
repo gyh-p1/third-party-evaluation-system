@@ -32,7 +32,8 @@
     },
     "outcome": {"$ref": "#/$defs/outcome"},
     "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifactRef"}},
-    "createdAt": {"type": "string", "format": "date-time"}
+    "createdAt": {"type": "string", "format": "date-time"},
+    "isolation": {"oneOf": [{"$ref": "#/$defs/isolation"}, {"type": "null"}]}
   },
   "$defs": {
     "failure": {
@@ -144,6 +145,8 @@
         "matchedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
         "mismatchedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
         "inconclusiveDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "sufficientDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "insufficiencyReasons": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "coverageRatio": {"type": "number", "minimum": 0, "maximum": 1}
       }
     },
@@ -172,6 +175,36 @@
         "kind": {"enum": ["input-profile", "source-bundle", "target-bundle", "comparison", "report", "raw-evidence"]},
         "path": {"type": "string", "minLength": 1},
         "digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "isolationAlarm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1},
+        "declaredPolicy": {"type": "string"},
+        "observedClass": {"type": "string"},
+        "target": {"type": "string"},
+        "message": {"type": "string", "minLength": 1}
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["permitted", "gateReasons", "consistent", "alarms"],
+      "properties": {
+        "networkMode": {"type": "string"},
+        "egressPolicy": {"type": "string"},
+        "blockedRanges": {"type": "array", "items": {"type": "string"}},
+        "allowedRanges": {"type": "array", "items": {"type": "string"}},
+        "verifiedBy": {"type": "string"},
+        "verifiedAt": {"type": "string"},
+        "verificationMethod": {"type": "string"},
+        "permitted": {"type": "boolean"},
+        "gateReasons": {"type": "array", "items": {"type": "string"}},
+        "consistent": {"type": "boolean"},
+        "alarms": {"type": "array", "items": {"$ref": "#/$defs/isolationAlarm"}}
       }
     }
   }

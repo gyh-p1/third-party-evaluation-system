@@ -441,7 +441,7 @@ def _observation(status="observed", events=None):
 
 
 def _side_effect_event(event_type, path, *, digest="sha256:" + "a" * 64,
-                       parent=None, image=None, command=None):
+                       parent=None, image=None, command=None, exit_code=0, termination="exited"):
     if event_type.startswith("filesystem."):
         data = {
             "relativePath": path, "objectType": "file",
@@ -456,8 +456,8 @@ def _side_effect_event(event_type, path, *, digest="sha256:" + "a" * 64,
             "normalizedImagePath": image or "python.exe",
             "commandLine": command or "python child.py",
             "normalizedCommandLine": command or "python child.py",
-            "startOffsetMs": 1, "endOffsetMs": 2, "exitCode": 0,
-            "terminationReason": "exited",
+            "startOffsetMs": 1, "endOffsetMs": 2, "exitCode": exit_code,
+            "terminationReason": termination,
         }
     return {"eventType": event_type, "sequence": 0, "timestampOffsetMs": 0, "data": data}
 
@@ -509,7 +509,7 @@ def test_compare_filesystem_dimension_honors_include_and_exclude_policy():
     assert result["diffs"] == []
 
 
-def test_compare_process_dimension_ignores_root_and_matches_child_semantics():
+def test_compare_process_dimension_pairs_children_by_image_command_and_depth():
     from evaluation_core.evidence_comparator import compare_observation_dimension
 
     source = _observation(events=[
@@ -521,118 +521,189 @@ def test_compare_process_dimension_ignores_root_and_matches_child_semantics():
         _side_effect_event("process.lifecycle", "p8", parent="p0", image="cmd.exe", command="cmd.exe /c task"),
     ])
     result = compare_observation_dimension(
-        "processes", source, target,
-        {"commandLineMode": "normalized", "ordering": "causal"},
+        "processes", source, target, {"commandLineMode": "normalized"},
+    )
+    assert result["status"] == "matched"
+    assert result["diffs"] == []
+
+
+def test_compare_process_dimension_exit_code_conflict_is_mismatched():
+    from evaluation_core.evidence_comparator import compare_observation_dimension
+
+    source = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker", exit_code=0),
+    ])
+    target = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python target.py"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker", exit_code=3),
+    ])
+    result = compare_observation_dimension(
+        "processes", source, target, {"commandLineMode": "normalized"},
+    )
+    assert result["status"] == "mismatched"
+    assert result["diffs"][0]["rule"] == "process-exit-code-conflict"
+
+
+def test_compare_process_dimension_target_side_jitter_is_not_mismatched():
+    from evaluation_core.evidence_comparator import compare_observation_dimension
+
+    # Shared pairable child + one extra short-lived child on target that source's 20ms
+    # sampling missed. Presence/absence must NOT be a FAIL (§3).
+    source = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker"),
+    ])
+    target = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python target.py"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker"),
+        _side_effect_event("process.lifecycle", "p2", parent="p0", image="echo", command="echo hi"),
+    ])
+    result = compare_observation_dimension(
+        "processes", source, target, {"commandLineMode": "normalized"},
+    )
+    assert result["status"] == "matched"
+    assert [d["criticality"] for d in result["diffs"]] == ["info"]
+    assert result["diffs"][0]["rule"] == "process-sampling-unpaired"
+
+
+def test_compare_process_dimension_source_side_jitter_is_not_mismatched():
+    from evaluation_core.evidence_comparator import compare_observation_dimension
+
+    # Mirror of the jitter case with the extra short-lived child on the SOURCE side.
+    source = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker"),
+        _side_effect_event("process.lifecycle", "p2", parent="p0", image="echo", command="echo hi"),
+    ])
+    target = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python target.py"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker"),
+    ])
+    result = compare_observation_dimension(
+        "processes", source, target, {"commandLineMode": "normalized"},
+    )
+    assert result["status"] == "matched"
+    assert all(d["criticality"] != "major" for d in result["diffs"])
+
+
+def test_compare_process_dimension_only_unpaired_children_is_inconclusive():
+    from evaluation_core.evidence_comparator import compare_observation_dimension
+
+    # Each side's only child was missed on the other → no comparable pair → insufficient
+    # evidence (feeds C3), neither matched nor mismatched.
+    source = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="only-src", command="only-src"),
+    ])
+    target = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python target.py"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="only-tgt", command="only-tgt"),
+    ])
+    result = compare_observation_dimension(
+        "processes", source, target, {"commandLineMode": "normalized"},
+    )
+    assert result["status"] == "inconclusive"
+
+
+def test_compare_process_dimension_unknown_termination_is_not_a_conflict():
+    from evaluation_core.evidence_comparator import compare_observation_dimension
+
+    # Exit codes differ, but target's termination was not captured by sampling → not judged.
+    source = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker", exit_code=0),
+    ])
+    target = _observation(events=[
+        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python target.py"),
+        _side_effect_event("process.lifecycle", "p1", parent="p0", image="worker", command="worker",
+                           exit_code=3, termination="unknown"),
+    ])
+    result = compare_observation_dimension(
+        "processes", source, target, {"commandLineMode": "normalized"},
     )
     assert result["status"] == "matched"
 
 
-def test_compare_process_dimension_reports_missing_child():
+# ── Network Dimension (C2) ──────────────────────────────────────────
+
+
+def _network_event(event_type, address, port, *, result="succeeded"):
+    field = {"network.connect": ("targetAddress", "targetPort"),
+             "network.listen": ("bindAddress", "bindPort"),
+             "network.accept": ("peerAddress", "peerPort")}[event_type]
+    return {
+        "eventType": event_type, "sequence": 0, "timestampOffsetMs": 1,
+        "data": {field[0]: address, field[1]: port, "result": result, "processIdRef": "p1"},
+    }
+
+
+@pytest.mark.parametrize("address,expected", [
+    ("127.0.0.1", "loopback"),
+    ("::1", "loopback"),
+    ("10.9.1.6", "private"),
+    ("192.168.1.5", "private"),
+    ("172.16.0.1", "private"),
+    ("8.8.8.8", "public"),
+    ("2001:4860:4860::8888", "public"),
+    ("0.0.0.0", "special"),
+    ("224.0.0.1", "special"),
+    ("169.254.1.1", "special"),
+    ("fe80::1%eth0", "special"),
+    ("example.com", "unknown"),
+    (None, "unknown"),
+    ("", "unknown"),
+])
+def test_classify_network_target(address, expected):
+    from evaluation_core.evidence_comparator import classify_network_target
+
+    assert classify_network_target(address) == expected
+
+
+def test_compare_network_dimension_identical_loopback_is_matched():
     from evaluation_core.evidence_comparator import compare_observation_dimension
 
-    source = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
-        _side_effect_event("process.lifecycle", "p1", parent="p0", image="cmd.exe", command="cmd.exe /c task"),
-    ])
-    target = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python target.py"),
-    ])
+    event = _network_event("network.connect", "127.0.0.1", 8080)
     result = compare_observation_dimension(
-        "processes", source, target,
-        {"commandLineMode": "normalized", "ordering": "causal"},
+        "network", _observation(events=[event]), _observation(events=[event]), {},
     )
-    assert result["status"] == "mismatched"
-    assert result["diffs"][0]["kind"] == "missing"
+    assert result == {"status": "matched", "applicable": True, "observed": True, "diffs": []}
 
 
-def test_compare_process_dimension_reports_extra_child():
+def test_compare_network_dimension_target_only_public_connect_is_mismatch():
     from evaluation_core.evidence_comparator import compare_observation_dimension
 
-    source = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
-    ])
-    target = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python target.py"),
-        _side_effect_event("process.lifecycle", "p2", parent="p0", image="cmd.exe", command="cmd.exe /c extra"),
-    ])
-    result = compare_observation_dimension(
-        "processes", source, target,
-        {"commandLineMode": "normalized", "ordering": "causal"},
-    )
+    # Target reached a public (non-lab) host the source never did → safety-relevant mismatch.
+    source = _observation(events=[])
+    target = _observation(events=[_network_event("network.connect", "8.8.8.8", 443)])
+    result = compare_observation_dimension("network", source, target, {})
     assert result["status"] == "mismatched"
+    assert result["diffs"][0]["criticality"] == "major"
     assert result["diffs"][0]["kind"] == "extra"
 
 
-def test_compare_process_dimension_strict_order_reports_order_mismatch():
+def test_compare_network_dimension_loopback_presence_difference_is_minor():
     from evaluation_core.evidence_comparator import compare_observation_dimension
 
-    first = _side_effect_event("process.lifecycle", "p1", parent="p0", image="a.exe", command="a.exe")
-    second = _side_effect_event("process.lifecycle", "p2", parent="p0", image="b.exe", command="b.exe")
-    source = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
-        first, second,
-    ])
-    target = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python main.py"),
-        second, first,
-    ])
+    # A loopback connect on one side only is dialect/ephemeral noise, not a FAIL.
+    source = _observation(events=[_network_event("network.connect", "127.0.0.1", 9000)])
+    target = _observation(events=[])
+    result = compare_observation_dimension("network", source, target, {})
+    assert result["status"] == "semantic-match"
+    assert result["diffs"][0]["criticality"] == "minor"
 
-    result = compare_observation_dimension(
-        "processes", source, target,
-        {"commandLineMode": "normalized", "ordering": "strict"},
-    )
 
+def test_compare_network_dimension_result_conflict_on_public_target_is_mismatch():
+    from evaluation_core.evidence_comparator import compare_observation_dimension
+
+    source = _observation(events=[_network_event("network.connect", "8.8.8.8", 443, result="refused")])
+    target = _observation(events=[_network_event("network.connect", "8.8.8.8", 443, result="succeeded")])
+    result = compare_observation_dimension("network", source, target, {})
     assert result["status"] == "mismatched"
-    assert result["diffs"][0]["kind"] == "order-mismatch"
-
-
-def test_compare_process_dimension_ignored_order_matches_same_children():
-    from evaluation_core.evidence_comparator import compare_observation_dimension
-
-    first = _side_effect_event("process.lifecycle", "p1", parent="p0", image="a.exe", command="a.exe")
-    second = _side_effect_event("process.lifecycle", "p2", parent="p0", image="b.exe", command="b.exe")
-    source = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
-        first, second,
-    ])
-    target = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="python.exe", command="python main.py"),
-        second, first,
-    ])
-
-    result = compare_observation_dimension(
-        "processes", source, target,
-        {"commandLineMode": "normalized", "ordering": "ignored"},
-    )
-
-    assert result["status"] == "matched"
-
-
-def test_compare_process_dimension_causal_detects_changed_parent_relationship():
-    from evaluation_core.evidence_comparator import compare_observation_dimension
-
-    source = _observation(events=[
-        _side_effect_event("process.lifecycle", "p0", image="source.exe", command="source.exe"),
-        _side_effect_event("process.lifecycle", "p1", parent="p0", image="a.exe", command="a.exe"),
-        _side_effect_event("process.lifecycle", "p2", parent="p1", image="b.exe", command="b.exe"),
-    ])
-    target = _observation(events=[
-        _side_effect_event("process.lifecycle", "q0", image="python.exe", command="python main.py"),
-        _side_effect_event("process.lifecycle", "q1", parent="q0", image="a.exe", command="a.exe"),
-        _side_effect_event("process.lifecycle", "q2", parent="q0", image="b.exe", command="b.exe"),
-    ])
-
-    result = compare_observation_dimension(
-        "processes", source, target,
-        {"commandLineMode": "normalized", "ordering": "causal"},
-    )
-
-    assert result["status"] == "mismatched"
-    assert {diff["kind"] for diff in result["diffs"]} == {"missing", "extra"}
+    assert result["diffs"][0]["rule"] == "network-result-conflict"
 
 
 # ── Paper Reference Enhancements: TagSeq, Differential Forensics, Behavioral Distance ──
-
 
 def test_compare_streams_tagseq_temporary_paths_semantic_match():
     """Verify TagSeq token abstraction: dynamic paths normalize to <TEMP_PATH> and yield a minor semantic match."""
@@ -825,3 +896,55 @@ def test_noise_file_renamed_from_business_resource_remains_major():
 def test_invalid_noise_configuration_is_rejected(mapping):
     with pytest.raises(ValueError):
         ComparisonOptions.from_mapping(mapping)
+
+
+# ── Observation sufficiency: empty-vs-empty must not read as matched (C3) ──
+
+
+def test_compare_output_dimension_empty_both_sides_is_inconclusive():
+    # dataset-2 D2-029 regression: both sides exit non-zero with completely
+    # empty stdout AND stderr. Equal-but-empty streams must NOT be matched.
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    src = {"exitCode": 1, "stdout": _make_stream(""), "stderr": _make_stream(""), "timedOut": False}
+    tgt = {"exitCode": 1, "stdout": _make_stream(""), "stderr": _make_stream(""), "timedOut": False}
+    tgt["stdout"]["digest"] = src["stdout"]["digest"]
+    tgt["stderr"]["digest"] = src["stderr"]["digest"]
+
+    result = compare_output_dimension(src, tgt, {"stdoutMode": "exact", "stderrMode": "exact"})
+    assert result["status"] == "inconclusive"
+    assert result["observed"] is False
+    assert result["diffs"] == []
+
+
+def test_compare_output_dimension_identical_substantive_stderr_still_matched():
+    # dataset-2 D2-177 reverse regression: stdout empty on both sides but stderr
+    # is identical and substantive (the program's own `usage:` message). This is
+    # a genuine behavioural match and must stay matched — do not over-correct.
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    stderr = "usage: which [-as] program ...\n"
+    src = {"exitCode": 1, "stdout": _make_stream(""), "stderr": _make_stream(stderr), "timedOut": False}
+    tgt = {"exitCode": 1, "stdout": _make_stream(""), "stderr": _make_stream(stderr), "timedOut": False}
+    tgt["stdout"]["digest"] = src["stdout"]["digest"]
+    tgt["stderr"]["digest"] = src["stderr"]["digest"]
+
+    result = compare_output_dimension(src, tgt, {"stdoutMode": "exact", "stderrMode": "exact"})
+    assert result["status"] == "matched"
+    assert result["observed"] is True
+
+
+def test_compare_bundles_empty_both_sides_is_not_matched():
+    # End-to-end: an empty-vs-empty run resolves to inconclusive, never matched,
+    # and the result stays schema-valid.
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    src = _make_source_bundle(exit_code=1, stdout_text="", stderr_text="")
+    tgt = _make_target_bundle(exit_code=1, stdout_text="", stderr_text="")
+    tgt["execution"]["stdout"]["digest"] = src["execution"]["stdout"]["digest"]
+    tgt["execution"]["stderr"]["digest"] = src["execution"]["stderr"]["digest"]
+
+    result = compare_bundles(src, tgt, {"output": {"stdoutMode": "exact", "stderrMode": "exact"}})
+    assert result["behaviorVerdict"] == "inconclusive"
+    assert result["dimensions"]["output"]["status"] == "inconclusive"
+    assert validate_evaluation_contract(result) == result

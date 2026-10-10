@@ -260,4 +260,12 @@ def test_findings_serialise_to_plain_json_types(monkeypatch, tmp_path):
 
     # Must survive a JSON round-trip: these are embedded in job evidence.
     payload = json.dumps([f.to_dict() for f in findings])
-    assert json.loads(payload)[0]["code"] == bp.CSPROJ_MISSING
+    diagnostic = json.loads(payload)[0]
+    assert diagnostic["code"] == bp.CSPROJ_MISSING
+    # Must satisfy the evidence-bundle `diagnostic` schema: `dimension` is a
+    # required key (null is permitted for build-level findings), and `detail`
+    # must be an allowed property. Regression guard for the C# target
+    # INFRA_ERROR ("'detail' was unexpected" / missing 'dimension').
+    assert diagnostic["dimension"] is None
+    assert isinstance(diagnostic["detail"], dict)
+    assert set(diagnostic) == {"code", "severity", "dimension", "message", "detail"}

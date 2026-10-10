@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from remote_host_controller.app.main import create_app
+from remote_host_controller.tests.admission_helpers import admission_data
 from remote_host_controller.tests.fake_agent_client import (
     FakeAgentClient,
     _make_default_run_response,
@@ -77,9 +78,11 @@ def _app(tmp: Path, agent_client=None):
 
 
 def _submit(client, capsule=None):
+    capsule = capsule or _capsule()
     return client.post("/api/jobs",
-                       data={"caseId": "scenario-001", "targetOs": "windows", "targetLang": "python"},
-                       files={"file": ("capsule.zip", capsule or _capsule(), "application/zip")})
+                       data={"caseId": "scenario-001", "targetOs": "windows", "targetLang": "python",
+                             **admission_data(capsule, case_id="scenario-001")},
+                       files={"file": ("capsule.zip", capsule, "application/zip")})
 
 
 def _report(client, job_id):
@@ -335,15 +338,15 @@ def _filesystem_event(path):
     }
 
 
-def _process_event(ref, parent, image, command):
+def _process_event(ref, parent, image, command, *, exit_code=0, termination="exited"):
     return {
         "eventType": "process.lifecycle", "sequence": 0, "timestampOffsetMs": 1,
         "data": {
             "processIdRef": ref, "parentProcessIdRef": parent,
             "imageName": image, "normalizedImagePath": image,
             "commandLine": command, "normalizedCommandLine": command,
-            "startOffsetMs": 1, "endOffsetMs": 2, "exitCode": 0,
-            "terminationReason": "exited",
+            "startOffsetMs": 1, "endOffsetMs": 2, "exitCode": exit_code,
+            "terminationReason": termination,
         },
     }
 
@@ -384,7 +387,10 @@ def test_phase2_missing_file_is_behavior_mismatch(tmp_path):
     validate_evaluation_contract(report)
 
 
-def test_phase2_missing_child_process_is_behavior_mismatch(tmp_path):
+def test_phase2_source_only_child_process_is_not_a_mismatch(tmp_path):
+    # C1 §3-§4: process descendants are sampled every 20ms, so a short-lived child
+    # can be missed on EITHER side. Presence/absence is sampling jitter, never a FAIL;
+    # here the source-only child must stay `info` and the verdict must not be mismatched.
     source = _make_default_run_response("source")
     target = _make_default_run_response("target")
     source["observations"] = _observations(processes={
@@ -414,8 +420,50 @@ def test_phase2_missing_child_process_is_behavior_mismatch(tmp_path):
     job_id = _submit(client, capsule).json()["jobId"]
     comparison = client.get(f"/api/jobs/{job_id}/comparison").json()
 
+    assert comparison["behaviorVerdict"] != "mismatched"
+    processes = comparison["dimensions"]["processes"]
+    assert processes["status"] == "inconclusive"
+    assert [d["criticality"] for d in processes["diffs"]] == ["info"]
+    assert processes["diffs"][0]["rule"] == "process-sampling-unpaired"
+
+
+def test_phase2_child_process_exit_code_conflict_is_mismatch(tmp_path):
+    # C1 §4: a mismatch is only reached via a POSITIVE conflict on a PAIRED child.
+    # Both sides spawn the same worker child, but it exits 0 vs 3 → behavior mismatch.
+    source = _make_default_run_response("source")
+    target = _make_default_run_response("target")
+    source["observations"] = _observations(processes={
+        "status": "observed",
+        "events": [
+            _process_event("p0", None, "source.exe", "source.exe"),
+            _process_event("p1", "p0", "worker", "worker", exit_code=0),
+        ],
+        "limitations": [],
+    })
+    target["observations"] = _observations(processes={
+        "status": "observed",
+        "events": [
+            _process_event("p0", None, "python.exe", "python main.py"),
+            _process_event("p1", "p0", "worker", "worker", exit_code=3),
+        ],
+        "limitations": [],
+    })
+    client = TestClient(_app(tmp_path, agent_client=FakeAgentClient(
+        source_response=source, target_response=target,
+    )))
+    capsule = _capsule(
+        dimensions=["output", "processes"],
+        comparison_policy={
+            "output": {"stdoutMode": "exact", "stderrMode": "exact"},
+            "processes": {"commandLineMode": "normalized", "ordering": "causal"},
+        },
+    )
+
+    job_id = _submit(client, capsule).json()["jobId"]
+    comparison = client.get(f"/api/jobs/{job_id}/comparison").json()
+
     assert comparison["behaviorVerdict"] == "mismatched"
-    assert comparison["dimensions"]["processes"]["diffs"][0]["kind"] == "missing"
+    assert comparison["dimensions"]["processes"]["diffs"][0]["rule"] == "process-exit-code-conflict"
 
 
 def test_phase2_target_extra_file_is_behavior_mismatch(tmp_path):

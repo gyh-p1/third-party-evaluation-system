@@ -219,6 +219,7 @@ def create_app(
                     {
                         "code": "BUILD_PREREQUISITE_PREFLIGHT_FAILED",
                         "severity": "warning",
+                        "dimension": None,
                         "message": "build-prerequisite preflight could not complete",
                         "detail": {"error": str(exc)},
                     }

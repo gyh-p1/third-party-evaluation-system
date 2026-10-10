@@ -185,6 +185,8 @@ def test_orchestrator_completes_full_state_machine(tmp_path):
         "matchedDimensions": 1,
         "mismatchedDimensions": 0,
         "inconclusiveDimensions": 0,
+        "sufficientDimensions": 1,
+        "insufficiencyReasons": [],
         "coverageRatio": 1.0,
     }
 

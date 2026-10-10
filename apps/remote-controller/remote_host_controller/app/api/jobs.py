@@ -1,7 +1,10 @@
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
+import json
+
 from remote_host_controller.app.services.job_service import (
+    AdmissionBlockedError,
     ControllerBusyError,
     ControllerNotReadyError,
 )
@@ -20,9 +23,16 @@ async def create_job(
     case_id: str = Form(..., alias="caseId"),
     target_os: str = Form(..., alias="targetOs"),
     target_lang: str = Form(..., alias="targetLang"),
+    classification: str = Form(..., alias="classification"),
+    batch_authorization: str = Form(..., alias="batchAuthorization"),
 ):
     if file.filename is None or not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="comparison_capsule.zip is required")
+    try:
+        classification_json = json.loads(classification)
+        batch_auth_json = json.loads(batch_authorization)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="classification and batchAuthorization must be valid JSON") from exc
     content = await file.read()
     try:
         result = _job_service(request).submit_comparison_capsule(
@@ -30,10 +40,19 @@ async def create_job(
             case_id=case_id,
             target_os=target_os,
             target_lang=target_lang,
+            classification=classification_json,
+            batch_auth=batch_auth_json,
         )
         if result.get("jobStatus") == "QUEUED":
             return JSONResponse(status_code=202, content=result)
         return result
+    except AdmissionBlockedError as exc:
+        raise HTTPException(status_code=403, detail={
+            "error": "admission_blocked",
+            "blockingReason": exc.blocking_reason,
+            "reason": exc.reason,
+            "action": exc.action,
+        }) from exc
     except ControllerBusyError as exc:
         raise HTTPException(status_code=409, detail="controller_busy") from exc
     except ControllerNotReadyError as exc:

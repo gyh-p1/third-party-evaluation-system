@@ -59,6 +59,9 @@ class PrerequisiteFinding:
         return {
             "code": self.code,
             "severity": self.severity,
+            # Build-prerequisite findings are not tied to an observation
+            # dimension; the schema requires the key and permits null.
+            "dimension": None,
             "message": self.message,
             "detail": dict(self.detail),
         }

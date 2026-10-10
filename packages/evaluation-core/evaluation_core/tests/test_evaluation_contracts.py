@@ -173,6 +173,41 @@ def test_evidence_bundle_rejects_legacy_snake_case_fields():
         _validator("evidence-bundle.schema.json").validate(fixture)
 
 
+def test_evidence_bundle_allows_build_prerequisite_diagnostic_with_detail():
+    # Regression: every C# target job died with INFRA_ERROR because
+    # build-prerequisite findings carry a `detail` payload and a null
+    # `dimension`. The diagnostic schema must accept both — `detail` as an
+    # allowed object property, and `dimension` present but null.
+    fixture = _read_json(
+        CONTRACTS_DIR / "fixtures" / "minimal-source-bundle.json"
+    )
+    fixture["collectorDiagnostics"] = [
+        {
+            "code": "CSPROJ_MISSING",
+            "severity": "warning",
+            "dimension": None,
+            "message": "no .csproj found for C# sources",
+            "detail": {"csFiles": ["Program.cs"]},
+        }
+    ]
+
+    _validator("evidence-bundle.schema.json").validate(fixture)
+
+
+def test_evidence_bundle_diagnostic_still_requires_dimension():
+    # The fix must not weaken the schema: `dimension` stays required, so a
+    # diagnostic that omits it (the original producer bug) is still rejected.
+    fixture = _read_json(
+        CONTRACTS_DIR / "fixtures" / "minimal-source-bundle.json"
+    )
+    fixture["collectorDiagnostics"] = [
+        {"code": "X", "severity": "warning", "message": "m", "detail": {}}
+    ]
+
+    with pytest.raises(jsonschema.ValidationError):
+        _validator("evidence-bundle.schema.json").validate(fixture)
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

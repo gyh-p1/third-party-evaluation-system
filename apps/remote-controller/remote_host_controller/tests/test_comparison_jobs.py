@@ -10,6 +10,11 @@ from evaluation_core.contract_manifest import compute_contract_set_hash
 from fastapi.testclient import TestClient
 
 from remote_host_controller.app.main import create_app
+from remote_host_controller.tests.admission_helpers import (
+    admission_data,
+    classification_for,
+    valid_batch_authorization,
+)
 from remote_host_controller.tests.fakes import FakeVmProvider
 from remote_host_controller.tests.fake_agent_client import FakeAgentClient
 
@@ -59,6 +64,13 @@ def _comparison_capsule_bytes(*, source_exit: int = 7, target_exit: int = 7,
         zf.writestr("input_profile.json", json.dumps(input_profile))
         zf.writestr("metadata.json", json.dumps({"project": "phase1-test"}))
     return buffer.getvalue()
+
+
+# Admission form fields matching the standard capsule's source (constant content),
+# so success-path posts pass the /api/jobs admission gate and queue a job.
+_STD_ADMISSION = admission_data(_comparison_capsule_bytes(), case_id="case-001")
+_STD_CLASSIFICATION = classification_for(_comparison_capsule_bytes(), case_id="case-001")
+_STD_BATCH_AUTH = valid_batch_authorization()
 
 
 def _rewrite_comparison_capsule(capsule: bytes, transform) -> bytes:
@@ -211,7 +223,7 @@ def test_job_state_exposes_source_and_target_runner_assignments(tmp_path):
             _comparison_capsule_bytes(source_os="windows", target_os="linux"),
             "application/zip",
         )},
-        data={"caseId": "case-001", "targetOs": "linux", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "linux", "targetLang": "python", **_STD_ADMISSION},
     ).json()
 
     state = client.get("/api/jobs/" + submitted["jobId"]).json()
@@ -237,7 +249,7 @@ def test_managed_controller_rejects_submission_until_startup_recovery(tmp_path):
         files={"file": (
             "comparison_capsule.zip", _comparison_capsule_bytes(), "application/zip"
         )},
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
     )
 
     assert response.status_code == 503
@@ -252,7 +264,7 @@ def test_post_jobs_accepts_canonical_comparison_capsule(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("comparison_capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
     assert resp.status_code == 200
@@ -272,7 +284,8 @@ def test_controller_accepts_mixed_case_source_files_after_agent_identity_check(t
     capsule = _with_harmless_mixed_case_source_files(_comparison_capsule_bytes())
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python",
+              **admission_data(capsule, case_id="case-001")},
         files={"file": ("capsule.zip", capsule, "application/zip")},
     )
     assert response.status_code == 200
@@ -293,7 +306,7 @@ def test_optional_functional_profile_persists_assessment_without_changing_verdic
     capsule = _with_functional_profile(_comparison_capsule_bytes())
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", capsule, "application/zip")},
     )
     assert response.status_code == 200
@@ -315,7 +328,7 @@ def test_functional_profile_identity_is_rejected_before_agent_run(tmp_path):
     capsule = _with_functional_profile(_comparison_capsule_bytes(), case_id="other-case")
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", capsule, "application/zip")},
     )
     assert response.status_code == 400
@@ -329,7 +342,7 @@ def test_functional_profile_requires_observation_and_comparison_policy_before_ru
     capsule = _with_functional_profile(_comparison_capsule_bytes(), dimensions=["output", "network"])
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", capsule, "application/zip")},
     )
     assert response.status_code == 400
@@ -345,7 +358,7 @@ def test_stdout_mismatch(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(
             source_exit=0, target_exit=0,
             source_stdout="hello", target_stdout="world",
@@ -367,7 +380,7 @@ def test_source_build_failed_target_not_executed(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(source_fail_build=True), "application/zip")},
     )
     assert resp.status_code == 200
@@ -387,7 +400,7 @@ def test_target_program_launch_failed(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(
             source_exit=0, target_exit=0, source_stdout="ok", target_stdout="ok",
         ), "application/zip")},
@@ -407,7 +420,7 @@ def test_cleanup_environment_status(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
     assert resp.status_code == 200
@@ -427,7 +440,7 @@ def test_report_no_legacy_fields(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
     assert resp.status_code == 200
@@ -445,7 +458,7 @@ def test_human_report_exposes_comparison_without_reloading_workspace(tmp_path):
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
     job_id = response.json()["jobId"]
@@ -464,7 +477,7 @@ def test_evidence_source_exists(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
     assert resp.status_code == 200
@@ -500,7 +513,7 @@ def test_rejects_input_profile_that_violates_canonical_contract(tmp_path):
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", rewritten.getvalue(), "application/zip")},
     )
 
@@ -520,7 +533,7 @@ def test_rejects_capsule_without_both_role_artifact_trees(tmp_path):
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", rewritten.getvalue(), "application/zip")},
     )
 
@@ -540,7 +553,7 @@ def test_rejects_capsule_with_symbolic_link_member(tmp_path):
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", rewritten.getvalue(), "application/zip")},
     )
 
@@ -557,7 +570,7 @@ def test_rejects_capsule_path_escape_without_writing_outside_job(tmp_path):
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", rewritten.getvalue(), "application/zip")},
     )
 
@@ -590,7 +603,7 @@ def test_rejects_identity_or_runner_conflicts_before_execution(
 
     response = client.post(
         "/api/jobs",
-        data=form,
+        data={**form, **_STD_ADMISSION},
         files={"file": ("capsule.zip", capsule, "application/zip")},
     )
 
@@ -606,7 +619,7 @@ def test_request_manifest_conflict_wins_over_unsupported_runner_classification(t
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "linux", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "linux", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
 
@@ -632,7 +645,8 @@ def test_reports_source_baseline_unavailable_without_executing_target_runner(
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python",
+              **admission_data(capsule, case_id="case-001")},
         files={"file": ("capsule.zip", capsule, "application/zip")},
     )
 
@@ -661,7 +675,8 @@ def test_normalizes_csharp_source_to_dotnet_runner_capability(tmp_path):
 
     response = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python",
+              **admission_data(capsule, case_id="case-001")},
         files={"file": ("capsule.zip", capsule, "application/zip")},
     )
 
@@ -676,7 +691,7 @@ def test_state_has_canonical_job_phase(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
     assert resp.status_code == 200
@@ -710,7 +725,7 @@ def test_controller_busy(tmp_path):
 
     resp = client.post(
         "/api/jobs",
-        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python"},
+        data={"caseId": "case-001", "targetOs": "windows", "targetLang": "python", **_STD_ADMISSION},
         files={"file": ("capsule.zip", _comparison_capsule_bytes(), "application/zip")},
     )
     assert resp.status_code == 409
@@ -743,6 +758,7 @@ def test_service_queues_comparison_when_worker_is_available(tmp_path):
     result = service.submit_comparison_capsule(
         capsule_bytes=upload_path.read_bytes(),
         case_id="case-001", target_os="windows", target_lang="python",
+        classification=_STD_CLASSIFICATION, batch_auth=_STD_BATCH_AUTH,
     )
     upload_path.unlink()
 
@@ -789,6 +805,8 @@ def test_service_classifies_unexpected_orchestrator_error_as_workflow_error(tmp_
         case_id="case-001",
         target_os="windows",
         target_lang="python",
+        classification=_STD_CLASSIFICATION,
+        batch_auth=_STD_BATCH_AUTH,
     )
 
     assert result["jobStatus"] == "INFRA_ERROR"
@@ -835,6 +853,8 @@ def test_runtime_unavailable_is_preserved_in_a_canonical_report(tmp_path):
         case_id="case-001",
         target_os="windows",
         target_lang="python",
+        classification=_STD_CLASSIFICATION,
+        batch_auth=_STD_BATCH_AUTH,
     )
 
     report = service.get_report(result["jobId"])
@@ -881,6 +901,8 @@ def test_report_persistence_failure_is_reclassified_as_workflow_error(tmp_path):
         case_id="case-001",
         target_os="windows",
         target_lang="python",
+        classification=_STD_CLASSIFICATION,
+        batch_auth=_STD_BATCH_AUTH,
     )
 
     state = service.get_state(result["jobId"])
@@ -1024,6 +1046,8 @@ def test_controller_failure_after_execution_attempt_reports_cleanup_outcome(
         case_id="case-001",
         target_os="windows",
         target_lang="python",
+        classification=_STD_CLASSIFICATION,
+        batch_auth=_STD_BATCH_AUTH,
     )
 
     report = service.get_report(result["jobId"])
@@ -1113,6 +1137,8 @@ def test_submission_blocks_a_known_missing_observation_dimension(tmp_path):
         case_id="case-001",
         target_os="windows",
         target_lang="python",
+        classification=_STD_CLASSIFICATION,
+        batch_auth=_STD_BATCH_AUTH,
     )
 
     assert result["jobStatus"] == "INFRA_ERROR"
@@ -1158,6 +1184,8 @@ def test_submission_records_indeterminate_precheck_without_blocking(tmp_path):
         case_id="case-001",
         target_os="windows",
         target_lang="python",
+        classification=_STD_CLASSIFICATION,
+        batch_auth=_STD_BATCH_AUTH,
     )
 
     # The job proceeds to the orchestrator (which then fails); the precheck did

@@ -183,7 +183,8 @@
           "type": ["string", "null"],
           "enum": ["output", "filesystem", "processes", "registry", "network", null]
         },
-        "message": {"type": "string", "minLength": 1}
+        "message": {"type": "string", "minLength": 1},
+        "detail": {"type": "object"}
       }
     }
   }

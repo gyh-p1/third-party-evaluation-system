@@ -19,6 +19,21 @@ def summarize_evidence_coverage(dimensions: dict[str, Any]) -> dict[str, Any]:
         for item in dimensions.values()
         if item.get("applicable") and item.get("observed")
     )
+    # A dimension is "sufficient" only when it reached a definite comparison
+    # (matched / mismatched / semantic-match). Observed-but-empty or otherwise
+    # inconclusive dimensions are counted here so a caller can tell "verified"
+    # apart from "nothing was actually compared" without re-reading raw bytes.
+    conclusive = ("matched", "mismatched", "semantic-match")
+    sufficient = sum(
+        1
+        for item in dimensions.values()
+        if item.get("applicable") and item.get("status") in conclusive
+    )
+    insufficiency_reasons = [
+        f"{name}: {item.get('status') or 'unknown'} — insufficient to decide this dimension"
+        for name, item in dimensions.items()
+        if item.get("applicable") and item.get("status") not in conclusive
+    ]
     return {
         "applicableDimensions": applicable,
         "observedDimensions": observed,
@@ -35,6 +50,8 @@ def summarize_evidence_coverage(dimensions: dict[str, Any]) -> dict[str, Any]:
             for item in dimensions.values()
             if item.get("status") in ("inconclusive", "not-observed")
         ),
+        "sufficientDimensions": sufficient,
+        "insufficiencyReasons": insufficiency_reasons,
         "coverageRatio": observed / applicable if applicable else 0.0,
     }
 
@@ -123,8 +140,9 @@ def build_evaluation_report_3_0(
     outcome: dict[str, Any],
     artifacts: list[dict[str, Any]],
     created_at: str,
+    isolation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    report = {
         "schemaVersion": "3.0",
         "kind": "codeconvert-evaluation-report",
         "jobId": job_id,
@@ -137,6 +155,12 @@ def build_evaluation_report_3_0(
         "artifacts": artifacts,
         "createdAt": created_at,
     }
+    # Optional C7 block: present only for jobs that carried a network-isolation
+    # attestation. Absent (not null) for the common case so existing reports and
+    # consumers are unaffected.
+    if isolation is not None:
+        report["isolation"] = isolation
+    return report
 
 
 def render_evaluation_report_markdown(
@@ -399,6 +423,8 @@ def _render_evaluation_report_3_markdown(
             f"- Reason: {_md(failure.get('reason'))}",
         ])
 
+    lines.extend(_render_isolation_markdown(report.get("isolation")))
+
     lines.extend([
         "",
         "---",
@@ -406,6 +432,35 @@ def _render_evaluation_report_3_markdown(
         "",
     ])
     return "\n".join(lines)
+
+
+def _render_isolation_markdown(isolation: dict[str, Any] | None) -> list[str]:
+    if not isolation:
+        return []
+    lines = [
+        "",
+        "## Network Isolation",
+        "",
+        f"- Network mode: `{_md(isolation.get('networkMode'))}`",
+        f"- Egress policy: `{_md(isolation.get('egressPolicy'))}`",
+        f"- Verified by: `{_md(isolation.get('verifiedBy'))}`",
+        f"- Verified at: `{_md(isolation.get('verifiedAt'))}`",
+        f"- Execution permitted: `{_yes_no(isolation.get('permitted'))}`",
+        f"- Declaration consistent with observation: `{_yes_no(isolation.get('consistent'))}`",
+    ]
+    for reason in isolation.get("gateReasons") or []:
+        lines.append(f"- Gate refusal: {_md(reason)}")
+    for alarm in isolation.get("alarms") or []:
+        lines.append(
+            f"- **Egress alarm** `{_md(alarm.get('code'))}`: {_md(alarm.get('message'))}"
+        )
+    if not isolation.get("permitted"):
+        lines.extend([
+            "",
+            "> Execution must be refused: the isolation attestation does not carry "
+            "runtime-checkable evidence. A `READY`/`clean`/snapshot state is not proof of isolation.",
+        ])
+    return lines
 
 
 def _md(value: Any) -> str:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import stat
@@ -33,6 +34,20 @@ class ControllerNotReadyError(RuntimeError):
     pass
 
 
+class AdmissionBlockedError(RuntimeError):
+    """Raised when a submission is refused by the safety-admission gate (Spec05).
+
+    Carries the machine-readable ``blocking_reason`` and the human-readable
+    ``reason``/``action`` so the API can return a 403 with an actionable body.
+    """
+
+    def __init__(self, blocking_reason: str, reason: str, action: str):
+        super().__init__(reason)
+        self.blocking_reason = blocking_reason
+        self.reason = reason
+        self.action = action
+
+
 _EXECUTION_PHASES = {
     "RUNNING_SOURCE",
     "COLLECTING_SOURCE",
@@ -53,6 +68,7 @@ class JobService:
         vm_lifecycle: VmLifecycleCoordinator | None = None,
         job_worker: JobWorker | None = None,
         dual_run_orchestrator: Any = None,
+        accepted_classifier_sha256: frozenset[str] | None = None,
     ):
         self.jobs_dir = Path(jobs_dir)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +78,12 @@ class JobService:
         self.job_worker = job_worker
         self.dual_run_orchestrator = dual_run_orchestrator
         self.ready = vm_lifecycle is None
+        # Classifier builds whose verdicts this controller trusts; None uses the
+        # sanctioned default. Unknown builds are refused (default-deny).
+        if accepted_classifier_sha256 is None:
+            from evaluation_core.submission_admission import SANCTIONED_CLASSIFIER_SHA256
+            accepted_classifier_sha256 = SANCTIONED_CLASSIFIER_SHA256
+        self.accepted_classifier_sha256 = accepted_classifier_sha256
 
     def submit_comparison_capsule(
         self,
@@ -70,6 +92,8 @@ class JobService:
         case_id: str,
         target_os: str,
         target_lang: str,
+        classification: dict[str, Any],
+        batch_auth: dict[str, Any],
     ) -> dict[str, str]:
         if not capsule_bytes:
             raise ValueError("comparison capsule is empty")
@@ -103,6 +127,20 @@ class JobService:
                 target_os=target_os,
                 target_lang=target_lang,
             )
+
+            # Safety-admission gate (Spec05 / T01-d): the job is refused unless the
+            # accompanying classification admits it AND the batch authorization is
+            # valid. This is the server-side, non-bypassable counterpart to the
+            # Agent-side classifier gate.
+            self._enforce_admission_gate(
+                job_dir=job_dir,
+                capsule_bytes=capsule_bytes,
+                comparison_manifest=comparison_manifest,
+                case_id=case_id,
+                classification=classification,
+                batch_auth=batch_auth,
+            )
+
             input_profile = self._load_json(job_dir / "input_profile.json")
             functional_profile = input_profile.get("functionalProfile")
             if functional_profile is not None:
@@ -840,6 +878,52 @@ class JobService:
     def _atomic_write_json(path: Path, value: dict[str, Any]) -> None:
         content = json.dumps(value, ensure_ascii=False, indent=2)
         atomic_write_text(path, content)
+
+    def _source_file_hashes(self, capsule_bytes: bytes) -> dict[str, str]:
+        """Content digests of the capsule's source tree, keyed by basename.
+
+        Used to bind the submitted content to the classification: the gate
+        refuses a submission whose source digests differ from what was classified.
+        """
+        import hashlib
+
+        hashes: dict[str, str] = {}
+        with zipfile.ZipFile(io.BytesIO(capsule_bytes)) as archive:
+            for name in archive.namelist():
+                normalized = name.replace("\\", "/")
+                if not normalized.startswith("source/") or normalized.endswith("/"):
+                    continue
+                hashes[Path(normalized).name] = hashlib.sha256(archive.read(name)).hexdigest()
+        return hashes
+
+    def _enforce_admission_gate(
+        self,
+        *,
+        job_dir: Path,
+        capsule_bytes: bytes,
+        comparison_manifest: dict[str, Any],
+        case_id: str,
+        classification: dict[str, Any],
+        batch_auth: dict[str, Any],
+    ) -> None:
+        from evaluation_core.submission_admission import Task, admit_single, AllowedTask
+
+        source = comparison_manifest.get("source", {}) or {}
+        target = comparison_manifest.get("target", {}) or {}
+        direction = f"{source.get('artifactLanguage', '')}-to-{target.get('artifactLanguage', '')}"
+        task = Task(
+            task_id=str(classification.get("id") or classification.get("taskId") or case_id),
+            direction=direction,
+            case_id=case_id or comparison_manifest.get("caseId", ""),
+            source_file_hashes=self._source_file_hashes(capsule_bytes),
+        )
+        decision = admit_single(
+            task, classification, batch_auth, datetime.now(timezone.utc),
+            accepted_classifier_sha256=self.accepted_classifier_sha256,
+        )
+        if not isinstance(decision, AllowedTask):
+            self._write_log(job_dir, f"admission blocked: {decision.blocking_reason}")
+            raise AdmissionBlockedError(decision.blocking_reason, decision.reason, decision.action)
 
     def _load_json(self, path: Path) -> dict[str, Any]:
         if not path.exists():

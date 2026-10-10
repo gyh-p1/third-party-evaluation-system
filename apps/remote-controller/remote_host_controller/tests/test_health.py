@@ -134,6 +134,8 @@ def test_invalid_contract_manifest_keeps_controller_not_ready():
             case_id="safe-contract-gate",
             target_os="linux",
             target_lang="python",
+            classification={},
+            batch_auth={},
         )
 
 
