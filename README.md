@@ -102,6 +102,14 @@ runner 名称、快照与就绪状态都可能变化。
 四个角色入口在 `infra/remote-stack/`：
 `install-controller.ps1`、`install-agent-windows.ps1`、`install-agent-linux.sh`、`install-agent-macos.sh`。
 
+### 5.5 重新部署后：提交端准入硬门禁已启用（2026-10-10）
+
+本次发布把 Spec05 的提交端准入接成了 `POST /api/jobs` 的**服务端硬门禁**：请求除 `file`/`caseId`/`targetOs`/`targetLang` 外，**必须**再带 `classification` 与 `batchAuthorization` 两个表单字段，未准入直接 **403**、缺字段 **422**。因此部署后：
+
+- **验收只跑 health-only**：`verify-stack.ps1`（默认 health-only 模式）不提交样本，不受门禁影响，可照常用于确认服务起来。
+- **不要**用 `verify-stack.ps1 -SubmitThreeSystemCapsules` 或 harmless-capsule 提交模式——其内置提交**未**附这两个字段，会被门禁判 422。该脚手架适配新门禁的改造留待后续。
+- **样本提交验收走手动真实流程**：真分类器（钉 SHA v2.4）产出 ALLOWED 分类 + 人工签署的 `batch-authorization.json`，按[提交端规格](../code_convert/docs/stages/stage1/specs/submission-and-batch-authorization.md)与[Controller 适配](../code_convert/references/adapter/controller/remote-controller-adapter.md#提交轮询取证流程本会话实测)组装后提交；另跑一例负例（改源一字节→403 identity_mismatch）确认门禁生效。
+
 ## 6. 相关文档
 
 - 平台侧优化方向与能力缺口：[`docs/stages/stage3/`](../code_convert/docs/stages/stage3/README.md)
