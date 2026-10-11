@@ -10,7 +10,7 @@ plist_path="$HOME/Library/LaunchAgents/com.codeconvert.vm-agent.plist"
 label="com.codeconvert.vm-agent"
 python="${CODECONVERT_MACOS_PYTHON:-$HOME/.local/bin/python3.12}"
 uv="${CODECONVERT_MACOS_UV:-$HOME/codeconvert-provision/uv-venv/bin/uv}"
-expected_contract_hash="sha256:e088a356b48fd1c3f50e480ac24c2fd03319dc60a49b41de4d076219819c4c45"
+expected_contract_hash="sha256:8090cfcc71697e552c93d4531fdce9dc17b92be41cb306fcbe081a4af3ec4aac"
 confirm_no_active_jobs=false
 dry_run=false
 upgrade=false
@@ -61,21 +61,34 @@ if [[ "$upgrade" == true ]]; then
   previous_release="$(readlink "$install_root/current")"
   case "$previous_release" in "$install_root"/releases/*) ;; *) fail "current link escapes the managed release root" ;; esac
   [[ -d "$previous_release" && "$(dirname "$previous_release")" == "$install_root/releases" ]] || fail "current release is unsafe"
-  "$python" - "$install_root/install-receipt.json" "$plist_path" "$label" "$install_root" "$previous_release" "$expected_contract_hash" <<'PY'
-import json, plistlib, sys
+  previous_contract_hash="$("$python" - "$install_root/install-receipt.json" "$plist_path" "$label" "$install_root" "$previous_release" <<'PY'
+import hashlib, json, plistlib, sys
 from pathlib import Path
 receipt = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 plist = plistlib.loads(Path(sys.argv[2]).read_bytes())
-label, install_root, previous, contract_hash = sys.argv[3:]
+label, install_root, previous = sys.argv[3:]
 assert receipt.get("role") == "agent-macos" and receipt.get("releaseVersion") == Path(previous).name
-assert receipt.get("contractSetHash") == contract_hash
+contracts = Path(previous) / "contracts" / "evaluation"
+schemas = sorted(contracts.rglob("*.schema.json"), key=lambda path: path.relative_to(contracts).as_posix())
+assert schemas, "installed contract set is missing"
+digest = hashlib.sha256()
+for path in schemas:
+    assert path.is_file() and not path.is_symlink(), "installed contract file is unsafe"
+    digest.update(path.relative_to(contracts).as_posix().encode("utf-8"))
+    digest.update(b"\0")
+    digest.update(path.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n").encode("utf-8"))
+    digest.update(b"\0")
+contract_hash = "sha256:" + digest.hexdigest()
+assert receipt.get("contractSetHash") == contract_hash, "installed receipt and contract set differ"
 assert plist.get("Label") == label
 assert plist.get("ProgramArguments") == [f"{install_root}/current/venv/bin/python", "-m", "vm_agent.serve"]
 assert plist.get("WorkingDirectory") == f"{install_root}/current"
+print(contract_hash)
 PY
+  )" || fail "current Agent receipt or contract identity is invalid"
   launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || fail "managed LaunchAgent is unavailable"
   health="$(/usr/bin/curl -fsS --max-time 3 http://127.0.0.1:9000/health)" || fail "current Agent health is unavailable"
-  printf '%s' "$health" | "$python" -c 'import json,sys; v=json.load(sys.stdin); assert v["os"]=="macos" and v["contractSetHash"]==sys.argv[1]' "$expected_contract_hash" || fail "current Agent identity is invalid"
+  printf '%s' "$health" | "$python" -c 'import json,sys; v=json.load(sys.stdin); assert v["os"]=="macos" and v["contractSetHash"]==sys.argv[1]' "$previous_contract_hash" || fail "current Agent identity is invalid"
 else
   [[ ! -e "$install_root/current" && ! -L "$install_root/current" ]] || fail "current Agent already exists; pass --upgrade"
   [[ ! -e "$plist_path" && ! -L "$plist_path" ]] || fail "LaunchAgent already exists; refusing to take over its service"

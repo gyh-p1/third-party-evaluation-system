@@ -104,6 +104,14 @@ class DualRunOrchestrator:
     ) -> dict[str, Any]:
         source_profile = source_runner_profile or runner_profile
         target_profile = target_runner_profile or runner_profile
+        state.setdefault("job_id", job_id)
+        if self._vm_lifecycle is None:
+            raise ValueError("evaluation requires a managed VM lifecycle; cleanup cannot be assumed")
+        if comparison_manifest.get("kind") == "codeconvert-source-preflight-manifest":
+            if source_profile is None or target_runner_profile is not None:
+                raise ValueError("source preflight requires only a source runner")
+            return self._execute_source_preflight(job_id=job_id, job_dir=Path(job_dir), manifest=comparison_manifest,
+                state=state, profile=source_profile)
         if source_profile is None or target_profile is None:
             raise ValueError("source and target runner profiles are required")
         job_dir = Path(job_dir)
@@ -114,39 +122,53 @@ class DualRunOrchestrator:
 
         source_cfg = comparison_manifest.get("source", {})
         target_cfg = comparison_manifest.get("target", {})
+        build_only = comparison_manifest.get("evaluationMode") == "build-only"
+        state["evaluation_mode"] = "build-only" if build_only else "build-and-run"
         case_id = comparison_manifest.get("caseId", state.get("case_id", ""))
 
         comparison_policy, input_profile_hash = _load_profile_data(job_dir)
         input_profile = _load_input_profile(job_dir)
+        if build_only:
+            from remote_host_controller.app.services.comparison_manifest import validate_build_only_profile
+
+            validate_build_only_profile(comparison_manifest, input_profile)
         from remote_host_controller.app.services.runner_resolver import build_role_requirements
 
         requirements = build_role_requirements(comparison_manifest, input_profile)
 
         _write_state(job_dir, state, job_phase="PREPARING_SOURCE")
         try:
-            self._validate_preflight(source_profile, requirements["source"])
-            self._validate_preflight(target_profile, requirements["target"])
+            self._validate_preflight(source_profile, requirements["source"], job_dir=job_dir)
+            self._validate_preflight(target_profile, requirements["target"], job_dir=job_dir)
             if self._vm_lifecycle:
+                state.setdefault("acquired_roles", []).append("source")
+                _atomic_write_text(job_dir / "state.json", json.dumps(state, ensure_ascii=False, indent=2))
                 self._vm_lifecycle.acquire(
                     source_profile, job_id=job_id, run_role="source"
                 )
         except Exception:
             _write_state(job_dir, state, job_phase="CLEANING")
+            if "source" in state.get("acquired_roles", []):
+                _cleanup_role(self._vm_lifecycle, source_profile, job_id, "source", state=state)
             raise
 
         # ── Phase 1: Run Source ──────────────────────────────────
         _write_state(job_dir, state, job_phase="BUILDING_SOURCE")
-        _write_state(job_dir, state, job_phase="RUNNING_SOURCE")
+        if not build_only:
+            _write_state(job_dir, state, job_phase="RUNNING_SOURCE")
 
         try:
+            state.setdefault("attempted_roles", []).append("source")
+            _atomic_write_text(job_dir / "state.json", json.dumps(state, ensure_ascii=False, indent=2))
             source_raw = self._agent_client.run(
                 job_id=job_id, job_dir=str(job_dir),
-                manifest=_make_agent_manifest(source_cfg),
+                manifest=_make_agent_manifest(source_cfg, build_only=build_only),
                 run_role="source", runner_profile=source_profile,
                 case_id=case_id,
                 artifact_language=source_cfg.get("artifactLanguage", "unknown"),
             )
             _write_state(job_dir, state, job_phase="COLLECTING_SOURCE")
+            self._persist_json(evidence_dir / "source-response.json", source_raw)
             source_bundle = _validate_agent_bundle(
                 source_raw,
                 job_id=job_id,
@@ -157,20 +179,20 @@ class DualRunOrchestrator:
                 artifact_root=job_dir / "workdir" / "source",
                 runner_profile=source_profile,
             )
+            if build_only:
+                _validate_build_only_bundle(source_bundle)
             self._persist_json(evidence_dir / "source.json", source_bundle)
         except Exception:
             _write_state(job_dir, state, job_phase="CLEANING")
             if self._vm_lifecycle:
-                self._vm_lifecycle.cleanup(
-                    source_profile, job_id=job_id, run_role="source"
-                )
+                _cleanup_role(self._vm_lifecycle, source_profile, job_id, "source", state=state)
             raise
 
         # ── Phase 2: Restore & Run Target ─────────────────────────
         source_exec_status = source_bundle.get("execution", {}).get("status", "unavailable")
         source_build_status = source_bundle.get("build", {}).get("status", "unknown")
 
-        if source_exec_status in ("launch-failed", "timed-out", "blocked"):
+        if not build_only and source_exec_status in ("launch-failed", "timed-out", "blocked"):
             # Distinguish build failure from launch/unavailability per design §4.2
             if source_build_status == "failed":
                 failure_type = FailureCode.CODE_RESULT.value
@@ -193,9 +215,7 @@ class DualRunOrchestrator:
             cleanup_failure = None
             _write_state(job_dir, state, job_phase="CLEANING")
             if self._vm_lifecycle:
-                outcome = self._vm_lifecycle.cleanup(
-                    source_profile, job_id=job_id, run_role="source"
-                )
+                outcome = _cleanup_role(self._vm_lifecycle, source_profile, job_id, "source", state=state)
                 environment = _environment_from_outcome(
                     outcome, source_profile,
                     build_env_section=self._build_env_section,
@@ -232,9 +252,7 @@ class DualRunOrchestrator:
         _write_state(job_dir, state, job_phase="RESTORING_TARGET")
         restore_outcome = _clean_environment_outcome()
         if self._vm_lifecycle:
-            restore_outcome = self._vm_lifecycle.cleanup(
-                source_profile, job_id=job_id, run_role="source"
-            )
+            restore_outcome = _cleanup_role(self._vm_lifecycle, source_profile, job_id, "source", state=state)
             if restore_outcome.contaminated:
                 reason = restore_outcome.reason or "source-to-target baseline restore failed"
                 state["last_error"] = StackFailure(
@@ -265,6 +283,13 @@ class DualRunOrchestrator:
                         build_failure=self._build_failure,
                     ),
                 )
+                if build_only:
+                    from evaluation_core.report_builder import mark_build_only_report
+
+                    mark_build_only_report(report, source_bundle, None)
+                    report["artifacts"].append({
+                        "kind": "source-bundle", "path": "evidence/source.json", "digest": None,
+                    })
                 self._persist_report(job_dir, report)
                 _write_state(job_dir, state, job_phase="FINISHED", job_status="COMPLETED")
                 return {"job_id": job_id, "status": "COMPLETED"}
@@ -272,29 +297,36 @@ class DualRunOrchestrator:
         target_acquired = False
         try:
             if self._vm_lifecycle:
+                state.setdefault("acquired_roles", []).append("target")
+                _atomic_write_text(job_dir / "state.json", json.dumps(state, ensure_ascii=False, indent=2))
+                target_acquired = True
                 self._vm_lifecycle.acquire(
                     target_profile, job_id=job_id, run_role="target"
                 )
                 target_acquired = True
-            self._validate_preflight(target_profile, requirements["target"])
+            self._validate_preflight(target_profile, requirements["target"], job_dir=job_dir)
         except Exception:
             _write_state(job_dir, state, job_phase="CLEANING")
             if target_acquired:
-                _cleanup_role(self._vm_lifecycle, target_profile, job_id, "target")
+                _cleanup_role(self._vm_lifecycle, target_profile, job_id, "target", state=state)
             raise
 
         # Run target
         _write_state(job_dir, state, job_phase="BUILDING_TARGET")
-        _write_state(job_dir, state, job_phase="RUNNING_TARGET")
+        if not build_only:
+            _write_state(job_dir, state, job_phase="RUNNING_TARGET")
         try:
+            state.setdefault("attempted_roles", []).append("target")
+            _atomic_write_text(job_dir / "state.json", json.dumps(state, ensure_ascii=False, indent=2))
             target_raw = self._agent_client.run(
                 job_id=job_id, job_dir=str(job_dir),
-                manifest=_make_agent_manifest(target_cfg),
+                manifest=_make_agent_manifest(target_cfg, build_only=build_only),
                 run_role="target", runner_profile=target_profile,
                 case_id=case_id,
                 artifact_language=target_cfg.get("artifactLanguage", "unknown"),
             )
             _write_state(job_dir, state, job_phase="COLLECTING_TARGET")
+            self._persist_json(evidence_dir / "target-response.json", target_raw)
             target_bundle = _validate_agent_bundle(
                 target_raw,
                 job_id=job_id,
@@ -305,16 +337,64 @@ class DualRunOrchestrator:
                 artifact_root=job_dir / "workdir" / "target",
                 runner_profile=target_profile,
             )
+            if build_only:
+                _validate_build_only_bundle(target_bundle)
             self._persist_json(evidence_dir / "target.json", target_bundle)
         except Exception:
             _write_state(job_dir, state, job_phase="CLEANING")
             if self._vm_lifecycle:
-                self._vm_lifecycle.cleanup(
-                    target_profile, job_id=job_id, run_role="target"
-                )
+                _cleanup_role(self._vm_lifecycle, target_profile, job_id, "target", state=state)
             raise
 
         target_cleanup_outcome: EnvironmentOutcome | None = None
+
+        if build_only:
+            _write_state(job_dir, state, job_phase="CLEANING")
+            target_cleanup_outcome = _cleanup_role(
+                self._vm_lifecycle, target_profile, job_id, "target", state=state,
+            )
+            source_run = _build_role_report(
+                self._build_role_run, role="source", cfg=source_cfg,
+                profile=source_profile, evidence_ref="evidence/source.json",
+                cleanup_outcome=restore_outcome, build_failure=self._build_failure,
+                performed=False,
+            )
+            target_run = _build_role_report(
+                self._build_role_run, role="target", cfg=target_cfg,
+                profile=target_profile, evidence_ref="evidence/target.json",
+                cleanup_outcome=target_cleanup_outcome, build_failure=self._build_failure,
+                performed=False,
+            )
+            failure_section = _failure_from_cleanup(
+                target_cleanup_outcome, self._build_failure, "cleanup failed after build evidence was persisted",
+            )
+            if target_cleanup_outcome.contaminated:
+                state["last_error"] = StackFailure(
+                    code=FailureCode.AGENT_UNAVAILABLE,
+                    message=target_cleanup_outcome.reason or "cleanup failed after build-only evaluation",
+                    owner="agent", phase=JobPhase.CLEANING.value, retryable=False,
+                ).to_dict()
+            from evaluation_core.report_builder import mark_build_only_report, summarize_evidence_coverage
+
+            report = self._build_report(
+                job_id=job_id, case_id=case_id, job_status="COMPLETED", job_phase="FINISHED",
+                source_run=source_run, target_run=target_run, comparison_ref=None,
+                outcome=self._build_outcome(
+                    source_run=source_run, target_run=target_run,
+                    run_verdict="not-evaluated", code_verdict="inconclusive", behavior_verdict="inconclusive",
+                    evidence_coverage=summarize_evidence_coverage({}), failure=failure_section,
+                    verdict_reason="Build-only evaluation: sample execution and behavior comparison were not requested; functionality is UNVERIFIED.",
+                ),
+                artifacts=[
+                    {"kind": "source-bundle", "path": "evidence/source.json", "digest": None},
+                    {"kind": "target-bundle", "path": "evidence/target.json", "digest": None},
+                ],
+                created_at=_utc_now(),
+            )
+            mark_build_only_report(report, source_bundle, target_bundle)
+            self._persist_report(job_dir, report)
+            _write_state(job_dir, state, job_phase="FINISHED", job_status="COMPLETED")
+            return {"job_id": job_id, "status": "COMPLETED"}
 
         # ── Phase 3: Compare ─────────────────────────────────────
         _write_state(job_dir, state, job_phase="COMPARING")
@@ -347,6 +427,7 @@ class DualRunOrchestrator:
                 target_profile,
                 job_id,
                 "target",
+                state=state,
             )
             raise
 
@@ -357,6 +438,7 @@ class DualRunOrchestrator:
             target_profile,
             job_id,
             "target",
+            state=state,
         )
         assert target_cleanup_outcome is not None
 
@@ -451,7 +533,7 @@ class DualRunOrchestrator:
 
         return {"job_id": job_id, "status": "COMPLETED"}
 
-    def _validate_preflight(self, profile: RunnerProfile, requirement: Any) -> None:
+    def _validate_preflight(self, profile: RunnerProfile, requirement: Any, *, job_dir: Path | None = None) -> None:
         from remote_host_controller.app.services.agent_client import (
             validate_live_capabilities,
         )
@@ -463,15 +545,86 @@ class DualRunOrchestrator:
         elif hasattr(self._agent_client, "get_capabilities"):
             health = self._agent_client.get_capabilities(profile.agent_url)
         else:
-            return
+            raise ValueError("Agent must expose live health/capability identity")
+        if job_dir is not None:
+            identity = {key: health.get(key) for key in (
+                "status", "version", "contractSetHash", "os", "arch", "languages",
+                "supportedEvidenceDimensions", "supportedEvaluationModes", "implementationIdentity",
+            )}
+            self._persist_json(job_dir / "evidence" / (requirement.run_role + "-identity.json"), identity)
+            manifest_path = job_dir / ("source_preflight_manifest.json" if (job_dir / "source_preflight_manifest.json").is_file() else "comparison_manifest.json")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+            if manifest.get("evaluationMode") == "build-only" and "build-only" not in (health.get("supportedEvaluationModes") or []):
+                raise ValueError("Agent does not advertise build-only support")
         validate_live_capabilities(
             profile,
             requirement,
             health,
             expected_contract_set_hash=self._expected_contract_set_hash,
         )
+        if (health.get("implementationIdentity") or {}).get("restartRequired"):
+            raise ValueError("Agent implementation changed after startup; restart required")
 
     # ── Helpers ────────────────────────────────────────────────────
+
+    def _execute_source_preflight(self, *, job_id: str, job_dir: Path, manifest: dict,
+                                  state: dict, profile: RunnerProfile) -> dict:
+        from evaluation_core.source_preflight import build_source_preflight_report
+        from remote_host_controller.app.services.runner_resolver import build_role_requirements
+        from remote_host_controller.app.services.comparison_manifest import validate_build_only_profile
+        input_profile = _load_input_profile(job_dir)
+        validate_build_only_profile(manifest, input_profile)
+        _, input_hash = _load_profile_data(job_dir)
+        requirement = build_role_requirements(manifest, input_profile)["source"]
+        cfg = manifest["source"]
+        build_only = manifest["evaluationMode"] == "build-only"
+        state["evaluation_mode"] = manifest["evaluationMode"]
+        bundle = None
+        acquired = False
+        failure = None
+        cleanup = {"status": "not-started", "reason": None}
+        _write_state(job_dir, state, job_phase="PREPARING_SOURCE")
+        try:
+            self._validate_preflight(profile, requirement, job_dir=job_dir)
+            if self._vm_lifecycle is None:
+                raise RuntimeError("source preflight requires a managed VM lifecycle")
+            # An acquisition failure can leave a VM active; always attempt cleanup.
+            acquired = True
+            state.setdefault("acquired_roles", []).append("source")
+            _atomic_write_text(job_dir / "state.json", json.dumps(state, ensure_ascii=False, indent=2))
+            self._vm_lifecycle.acquire(profile, job_id=job_id, run_role="source")
+            _write_state(job_dir, state, job_phase="BUILDING_SOURCE")
+            if not build_only:
+                _write_state(job_dir, state, job_phase="RUNNING_SOURCE")
+            state.setdefault("attempted_roles", []).append("source")
+            _atomic_write_text(job_dir / "state.json", json.dumps(state, ensure_ascii=False, indent=2))
+            raw = self._agent_client.run(job_id=job_id, job_dir=str(job_dir),
+                manifest=_make_agent_manifest(cfg, build_only=build_only), run_role="source", runner_profile=profile,
+                case_id=manifest["caseId"], artifact_language=cfg["artifactLanguage"])
+            _write_state(job_dir, state, job_phase="COLLECTING_SOURCE")
+            # Keep the raw response even when identity/schema validation fails.
+            self._persist_json(job_dir / "evidence/source-response.json", raw)
+            bundle = _validate_agent_bundle(raw, job_id=job_id, case_id=manifest["caseId"], run_role="source",
+                input_profile_hash=input_hash, artifact_language=cfg["artifactLanguage"],
+                artifact_root=job_dir / "workdir/source", runner_profile=profile)
+            if build_only:
+                _validate_build_only_bundle(bundle)
+            self._persist_json(job_dir / "evidence/source.json", bundle)
+        except Exception as exc:
+            failure = str(exc)
+        finally:
+            _write_state(job_dir, state, job_phase="CLEANING")
+            if acquired:
+                outcome = _cleanup_role(self._vm_lifecycle, profile, job_id, "source", state=state)
+                cleanup = {"status": "failed" if outcome.contaminated or outcome.runner_state_after != "READY" else "passed",
+                    "reason": outcome.reason}
+            state["source_cleanup"] = cleanup
+        report = build_source_preflight_report(job_id=job_id, case_id=manifest["caseId"], manifest=manifest,
+            input_profile=input_profile, bundle=bundle, cleanup=cleanup, failure=failure)
+        self._persist_report(job_dir, report)
+        status = report["jobStatus"]
+        _write_state(job_dir, state, job_phase="FINISHED", job_status=status)
+        return {"job_id": job_id, "status": status}
 
     def _compare_and_derive(
         self,
@@ -540,12 +693,8 @@ class DualRunOrchestrator:
         except (json.JSONDecodeError, OSError) as exc:
             raise RuntimeError(f"Persisted artifact at {path} is unreadable: {exc}") from exc
         # Verify essential identity fields match
-        for key in ("bundleId", "caseId", "runRole"):
-            if on_disk.get(key) != expected.get(key):
-                raise RuntimeError(
-                    f"Persisted artifact {path} has mismatched {key}: "
-                    f"{on_disk.get(key)!r} != {expected.get(key)!r}"
-                )
+        if on_disk != expected:
+            raise RuntimeError(f"Persisted artifact {path} differs from the original object")
 
     def _persist_json(self, path: Path, data: dict[str, Any]) -> None:
         content = json.dumps(data, indent=2, ensure_ascii=False)
@@ -565,6 +714,8 @@ class DualRunOrchestrator:
         report = validate_evaluation_contract(report)
         self._persist_json(job_dir / "evaluation_report.json", report)
         markdown = render_evaluation_report_markdown(report, comparison)
+        from remote_host_controller.app.services.job_closure import render_evidence_layers
+        markdown += render_evidence_layers(job_dir)
         _atomic_write_text(job_dir / "evaluation_report.md", markdown)
 
 
@@ -581,15 +732,23 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 def _write_state(job_dir: Path, state: dict[str, Any], *, job_phase: str,
                  job_status: str | None = None) -> None:
+    if job_phase == "FINISHED":
+        from remote_host_controller.app.services.job_closure import finish_job
+        if not finish_job(job_dir, state):
+            return
     if job_status is not None:
         state["status"] = job_status
     from remote_host_controller.app.services.job_state import persist_job_phase
 
     persist_job_phase(job_dir, state, JobPhase(job_phase))
+    if job_phase == "FINISHED":
+        finish_job(job_dir, state)
 
 
-def _make_agent_manifest(cfg: dict[str, Any]) -> dict[str, Any]:
+def _make_agent_manifest(cfg: dict[str, Any], *, build_only: bool = False) -> dict[str, Any]:
     m: dict[str, Any] = {}
+    if build_only:
+        m["evaluationMode"] = "build-only"
     if cfg.get("buildCommand"):
         m["buildCommand"] = cfg["buildCommand"]
     if cfg.get("runCommand"):
@@ -597,6 +756,20 @@ def _make_agent_manifest(cfg: dict[str, Any]) -> dict[str, Any]:
     if cfg.get("timeoutSeconds"):
         m["timeoutSeconds"] = cfg["timeoutSeconds"]
     return m
+
+
+def _validate_build_only_bundle(bundle: dict[str, Any]) -> None:
+    execution = bundle["execution"]
+    if (
+        execution["status"] not in ("unavailable", "blocked")
+        or execution["exitCode"] is not None
+        or execution["durationMs"] != 0
+        or execution["timedOut"]
+        or execution["stdout"]["sizeBytes"] != 0
+        or any(item["status"] != "not-applicable" or item["events"] for item in bundle["observations"].values())
+        or not any(item["code"] == "BUILD_ONLY_EXECUTION_SKIPPED" for item in bundle["collectorDiagnostics"])
+    ):
+        raise ValueError("Agent evidence does not confirm build-only execution was skipped")
 
 
 def _load_input_profile(job_dir: Path) -> dict[str, Any]:
@@ -643,13 +816,19 @@ def _cleanup_role(
     profile: RunnerProfile,
     job_id: str,
     run_role: str,
+    *, state: dict | None = None,
 ) -> EnvironmentOutcome:
     if vm_lifecycle is None:
-        return _clean_environment_outcome()
+        outcome = EnvironmentOutcome(status="FAILED", attempts=0, contaminated=True,
+            runner_state_after="QUARANTINED", failure_type=FailureCode.AGENT_UNAVAILABLE.value,
+            reason="managed VM cleanup is unavailable")
+        if state is not None:
+            state.setdefault("cleanup_records", {})[run_role] = {"status": "failed", "reason": outcome.reason}
+        return outcome
     try:
-        return vm_lifecycle.cleanup(profile, job_id=job_id, run_role=run_role)
+        outcome = vm_lifecycle.cleanup(profile, job_id=job_id, run_role=run_role)
     except Exception as exc:
-        return EnvironmentOutcome(
+        outcome = EnvironmentOutcome(
             status="FAILED",
             attempts=0,
             contaminated=True,
@@ -657,6 +836,13 @@ def _cleanup_role(
             failure_type=FailureCode.AGENT_UNAVAILABLE.value,
             reason=str(exc),
         )
+    if state is not None:
+        state.setdefault("cleanup_records", {})[run_role] = {
+            "status": "passed" if not outcome.contaminated and outcome.runner_state_after == "READY" else "failed",
+            "runnerStateAfter": outcome.runner_state_after, "attempts": outcome.attempts,
+            "contaminated": outcome.contaminated, "reason": outcome.reason,
+        }
+    return outcome
 
 
 def _failure_from_cleanup(

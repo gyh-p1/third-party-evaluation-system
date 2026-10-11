@@ -69,12 +69,17 @@ windows:
 
 
 def _app(tmp: Path, agent_client=None):
-    return create_app(
+    from remote_host_controller.tests.fakes import FakeManagedLifecycle
+    app = create_app(
         jobs_dir=tmp / "jobs",
         vm_profiles_path=_profiles_path(tmp),
         agent_client=agent_client or FakeAgentClient(),
         start_background=False,
     )
+    lifecycle = FakeManagedLifecycle()
+    app.state.job_service.vm_lifecycle = lifecycle
+    app.state.job_service.dual_run_orchestrator._vm_lifecycle = lifecycle
+    return app
 
 
 def _submit(client, capsule=None):

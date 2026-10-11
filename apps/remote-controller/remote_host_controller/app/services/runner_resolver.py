@@ -50,10 +50,12 @@ class RoleRuntimeRequirement:
 @dataclass(frozen=True)
 class RunnerAssignments:
     source: RunnerProfile
-    target: RunnerProfile
+    target: RunnerProfile | None
 
     @property
     def strategy(self) -> str:
+        if self.target is None:
+            return "source-only"
         return "same-runner" if self.source.id == self.target.id else "dual-runner"
 
 
@@ -92,7 +94,8 @@ def build_role_requirements(
     dimensions = frozenset(str(value) for value in dimensions_value)
 
     requirements: dict[str, RoleRuntimeRequirement] = {}
-    for role_name in ("source", "target"):
+    roles = ("source",) if comparison_manifest.get("kind") == "codeconvert-source-preflight-manifest" else ("source", "target")
+    for role_name in roles:
         role = comparison_manifest.get(role_name)
         if not isinstance(role, Mapping):
             raise ValueError(f"comparison manifest {role_name} must be an object")
@@ -114,17 +117,19 @@ def resolve_runner_assignments(
     snapshot: Callable[[str], Mapping[str, Any]],
 ) -> RunnerAssignments:
     source_requirement = requirements["source"]
-    target_requirement = requirements["target"]
     usable = [
         profile
         for profile in profiles
         if profile.enabled and _is_ready(profile, snapshot)
     ]
     source_candidates = _matching(usable, source_requirement)
-    target_candidates = _matching(usable, target_requirement)
 
     if not source_candidates:
         raise RunnerResolutionError("source", source_requirement)
+    if "target" not in requirements:
+        return RunnerAssignments(source=_ordered(source_candidates)[0], target=None)
+    target_requirement = requirements["target"]
+    target_candidates = _matching(usable, target_requirement)
     if not target_candidates:
         raise RunnerResolutionError("target", target_requirement)
 

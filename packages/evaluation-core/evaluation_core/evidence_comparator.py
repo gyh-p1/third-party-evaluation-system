@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fnmatch
+import copy
 import ipaddress
 import json
 import re
@@ -24,6 +25,7 @@ class ComparisonOptions:
     text_tokens: tuple[str, ...] = ()
     system_noise_patterns: tuple[str, ...] = ()
     tolerate_minor: bool = True
+    workspace_path_pairs: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_mapping(cls, value: Any) -> "ComparisonOptions":
@@ -31,12 +33,12 @@ class ComparisonOptions:
             return cls()
         if not isinstance(value, dict):
             raise ValueError("comparison must be a mapping")
-        if set(value) - {"preset", "text_tokens", "system_noise_patterns", "tolerate_minor"}:
+        if set(value) - {"preset", "text_tokens", "system_noise_patterns", "tolerate_minor", "workspace_path_pairs"}:
             raise ValueError("unknown comparison configuration field")
         preset = value.get("preset", "strict")
-        if preset not in ("strict", "noise-tolerant-v1"):
+        if preset not in ("strict", "noise-tolerant-v1", "noise-tolerant-v2"):
             raise ValueError("unknown comparison preset")
-        enabled = preset == "noise-tolerant-v1"
+        enabled = preset != "strict"
         tokens = value.get("text_tokens", sorted(_TEXT_TOKENS) if enabled else [])
         patterns = value.get("system_noise_patterns", list(DEFAULT_NOISE_PATTERNS) if enabled else [])
         for name, items in (("text_tokens", tokens), ("system_noise_patterns", patterns)):
@@ -51,7 +53,24 @@ class ComparisonOptions:
             raise ValueError("comparison.tolerate_minor must be boolean")
         if not enabled and (tokens or patterns):
             raise ValueError("noise rules require noise-tolerant-v1 preset")
-        return cls(preset, tuple(dict.fromkeys(tokens)), tuple(dict.fromkeys(patterns)), tolerance)
+        pairs = value.get("workspace_path_pairs", [])
+        if not isinstance(pairs, list) or len(pairs) > 16:
+            raise ValueError("workspace_path_pairs must be a bounded list")
+        if pairs and preset != "noise-tolerant-v2":
+            raise ValueError("workspace path mapping requires explicit noise-tolerant-v2")
+        roots = []
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError("each workspace path pair requires source and target prefixes")
+            for root in pair:
+                if not isinstance(root, str) or len(root) > 512 or not root.endswith(("/", "\\")) or not re.match(r"^(?:[A-Za-z]:[\\/]|/)", root):
+                    raise ValueError("workspace prefixes must be explicit absolute directory paths with a trailing separator")
+                if len([part for part in re.split(r"[\\/]", root) if part]) < 3 or any(part == ".." for part in re.split(r"[\\/]", root)):
+                    raise ValueError("workspace prefixes cannot map a filesystem root or parent traversal")
+                roots.append(root)
+        if len(set(roots)) != len(roots):
+            raise ValueError("workspace prefixes must be unique")
+        return cls(preset, tuple(dict.fromkeys(tokens)), tuple(dict.fromkeys(patterns)), tolerance, tuple(tuple(pair) for pair in pairs))
 
 
 def build_diff(
@@ -131,7 +150,7 @@ def _has_json_path(obj: Any, path: str) -> bool:
 def _remove_ignored_paths(obj: Any, ignored: list[str]) -> Any:
     if not ignored or not isinstance(obj, dict):
         return obj
-    result = dict(obj)
+    result = copy.deepcopy(obj)
     for path in ignored:
         parts = path.split(".")
         current = result
@@ -155,6 +174,10 @@ def _tag_dynamic_tokens(text: str, options: ComparisonOptions) -> str:
         return ""
     # Literal tag-looking output cannot impersonate a generated abstraction.
     text = text.replace("<", "<<")
+    if options.workspace_path_pairs:
+        roots = {root: f"<WORKSPACE_ROOT:{index}>" for index, pair in enumerate(options.workspace_path_pairs, 1) for root in pair}
+        pattern = "|".join(re.escape(root) for root in sorted(roots, key=len, reverse=True))
+        text = re.sub(pattern, lambda match: roots[match.group(0)] + "/", text)
 
     def tagger(label: str):
         identities: dict[str, int] = {}
@@ -237,7 +260,7 @@ def compare_streams(
                 criticality="minor",
                 source_summary=raw_src[:240],
                 target_summary=raw_tgt[:240],
-                rule=f"{options.preset}:text-tokens:{','.join(options.text_tokens)}",
+                rule=f"{options.preset}:text-tokens:{','.join(options.text_tokens)}" + (":workspace-prefix-pairs" if options.workspace_path_pairs else ""),
                 evidence_refs=["stream/normalizedText"],
             ))
         return diffs
@@ -250,7 +273,8 @@ def compare_streams(
             had_ignored = any(_has_json_path(src_struct, p) or _has_json_path(tgt_struct, p) for p in ignored)
             src_clean = _remove_ignored_paths(src_struct, ignored)
             tgt_clean = _remove_ignored_paths(tgt_struct, ignored)
-            if src_clean != tgt_clean:
+            from evaluation_core.functional_assessment import _json_equal
+            if not _json_equal(src_clean, tgt_clean):
                 diffs.append(build_diff(
                     path="stream.structuredValue",
                     kind="changed",
@@ -289,8 +313,19 @@ def compare_output_dimension(
     options = options or ComparisonOptions()
     diffs: list[dict[str, Any]] = []
 
+    if any(type(execution.get("exitCode")) is not int or execution.get("timedOut")
+           or execution.get("status", "completed") != "completed"
+           for execution in (source_exec, target_exec)):
+        return _not_observed_dim()
+
     stdout_mode = policy.get("stdoutMode", "exact")
     stderr_mode = policy.get("stderrMode", "exact")
+    if any(
+        mode == "exact" and not _valid_digest(execution.get(channel, {}).get("digest"))
+        for execution in (source_exec, target_exec)
+        for channel, mode in (("stdout", stdout_mode), ("stderr", stderr_mode))
+    ):
+        return _not_observed_dim()
     comparison_incomplete = any((
         _stream_comparison_incomplete(
             source_exec.get("stdout", {}),
@@ -366,6 +401,13 @@ def _stream_comparison_incomplete(
     target: dict[str, Any],
     mode: str,
 ) -> bool:
+    if mode == "json-structural" and (
+        any(stream.get("structuredValue") is None for stream in (source, target))
+        and not all(_stream_is_empty(stream) for stream in (source, target))
+    ):
+        return True
+    if mode == "normalized-text" and any(not isinstance(stream.get("normalizedText"), str) for stream in (source, target)):
+        return True
     if mode == "exact" or not (source.get("truncated") or target.get("truncated")):
         return False
     source_digest = source.get("digest")
@@ -435,7 +477,15 @@ def compare_observation_dimension(
     options = options or ComparisonOptions()
     if source.get("status") != "observed" or target.get("status") != "observed":
         return _not_observed_dim()
+    # Process sampling has a documented limitation even when paired lifecycle
+    # evidence is usable. Its comparator decides what those pairs can establish.
+    if dimension != "processes" and (source.get("limitations") or target.get("limitations")):
+        return _not_observed_dim()
     if dimension == "filesystem":
+        if not _filesystem_content_available(source.get("events", []), policy) or not _filesystem_content_available(
+            target.get("events", []), policy
+        ):
+            return _not_observed_dim()
         diffs = _compare_filesystem_events(source.get("events", []), target.get("events", []), policy, options)
     elif dimension == "processes":
         return _compare_process_dimension(source.get("events", []), target.get("events", []), policy)
@@ -459,6 +509,34 @@ def compare_observation_dimension(
         "observed": True,
         "diffs": diffs,
     }
+
+
+def _valid_digest(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", value) is not None
+
+
+def _filesystem_content_available(events: list[dict[str, Any]], policy: dict[str, Any]) -> bool:
+    mode = policy.get("contentMode", "digest")
+    for event in _filter_filesystem_events(events, policy):
+        data = event.get("data", {})
+        event_type = event.get("eventType")
+        if event_type not in ("filesystem.created", "filesystem.deleted", "filesystem.modified", "filesystem.renamed"):
+            return False
+        if mode == "structured":
+            if data.get("structuredSummary") is None:
+                return False
+            continue
+        sides = ("After",) if event_type == "filesystem.created" else (
+            ("Before",) if event_type == "filesystem.deleted" else ("Before", "After")
+        )
+        for side in sides:
+            value = data.get(("size" if mode == "metadata" else "digest") + side)
+            if mode == "metadata":
+                if type(value) is not int or value < 0:
+                    return False
+            elif not _valid_digest(value):
+                return False
+    return True
 
 
 def _compare_filesystem_events(
@@ -815,11 +893,18 @@ def compare_bundles(
     source_exec = source_bundle.get("execution", {})
     target_exec = target_bundle.get("execution", {})
 
-    source_status = source_exec.get("status", "unavailable")
-    target_status = target_exec.get("status", "unavailable")
-
-    # If source baseline is unavailable, we can't compare
-    if source_status in ("launch-failed", "timed-out", "blocked", "unavailable"):
+    # Both roles require a completed build and a terminated execution with a
+    # real exit code. In particular, an unavailable target cannot compare equal
+    # using stale or partially populated streams.
+    if any(
+        bundle.get("build", {}).get("status") != "completed"
+        or type(bundle.get("build", {}).get("exitCode")) is not int
+        or bundle["build"]["exitCode"] != 0
+        or execution.get("status") != "completed"
+        or type(execution.get("exitCode")) is not int
+        or execution.get("timedOut")
+        for bundle, execution in ((source_bundle, source_exec), (target_bundle, target_exec))
+    ):
         dims = {
             "output": _not_applicable_dim(),
             "filesystem": _not_applicable_dim(),
@@ -828,24 +913,7 @@ def compare_bundles(
             "network": _not_applicable_dim(),
         }
         verdict, reason = derive_behavior_verdict(dims, has_critical_mismatch=False)
-        return _make_comparison_result(
-            source_bundle_id=source_bundle.get("bundleId", ""),
-            target_bundle_id=target_bundle.get("bundleId", ""),
-            behavior_verdict=verdict,
-            verdict_reason=reason,
-            dimensions=dims,
-        )
-
-    # If target failed to launch, we still compare but mark inconclusive
-    if target_status in ("launch-failed", "timed-out", "blocked"):
-        dims = {
-            "output": _not_applicable_dim(),
-            "filesystem": _not_applicable_dim(),
-            "processes": _not_applicable_dim(),
-            "registry": _not_applicable_dim(),
-            "network": _not_applicable_dim(),
-        }
-        verdict, reason = derive_behavior_verdict(dims, has_critical_mismatch=False)
+        reason += " Comparator=" + json.dumps(asdict(options), sort_keys=True, separators=(",", ":"))
         return _make_comparison_result(
             source_bundle_id=source_bundle.get("bundleId", ""),
             target_bundle_id=target_bundle.get("bundleId", ""),
@@ -856,9 +924,7 @@ def compare_bundles(
 
     # Normal comparison
     output_policy = comparison_policy.get("output", {}) if comparison_policy else {}
-    source_output = source_bundle.get("observations", {}).get("output", {})
-    target_output = target_bundle.get("observations", {}).get("output", {})
-    if source_output.get("status") == "observed" and target_output.get("status") == "observed":
+    if _bundle_dimension_available(source_bundle, "output") and _bundle_dimension_available(target_bundle, "output"):
         output_dimension = compare_output_dimension(source_exec, target_exec, output_policy, options=options)
     else:
         output_dimension = _not_observed_dim()
@@ -867,6 +933,9 @@ def compare_bundles(
     # Other four dimensions
     for dim_name in ("filesystem", "processes", "registry", "network"):
         if _dimension_applicable(comparison_policy, dim_name):
+            if not all(_bundle_dimension_available(bundle, dim_name) for bundle in (source_bundle, target_bundle)):
+                dims[dim_name] = _not_observed_dim()
+                continue
             dims[dim_name] = compare_observation_dimension(
                 dim_name,
                 source_bundle.get("observations", {}).get(dim_name, {}),
@@ -877,12 +946,35 @@ def compare_bundles(
         else:
             dims[dim_name] = _not_applicable_dim()
 
+    # Empty pipes alone remain insufficient. A completed capture may compare
+    # silent output when both sides also have matching, explicitly scoped file
+    # changes with real content digests. Never use default workspace/build noise.
+    silent_corroborated = (
+        output_dimension["status"] == "inconclusive"
+        and not output_dimension["diffs"]
+        and _output_is_degenerate(source_exec, target_exec)
+        and all(
+            stream.get("sizeBytes") == 0 and _valid_digest(stream.get("digest")) and not stream.get("truncated")
+            for execution in (source_exec, target_exec)
+            for stream in (execution.get("stdout", {}), execution.get("stderr", {}))
+        )
+        and all(_bundle_dimension_available(bundle, "output") for bundle in (source_bundle, target_bundle))
+        and dims["filesystem"]["status"] == "matched"
+        and _silent_filesystem_corroboration(source_bundle, target_bundle, comparison_policy or {}, options)
+    )
+    if silent_corroborated:
+        dims["output"] = {"status": "matched", "applicable": True, "observed": True, "diffs": []}
+
     has_critical = any(
         any(d.get("criticality") == "critical" for d in dim.get("diffs", []))
         for dim in dims.values()
     )
 
     verdict, reason = derive_behavior_verdict(dims, has_critical_mismatch=has_critical)
+    if silent_corroborated:
+        reason += " Silent output was corroborated by scoped filesystem content evidence."
+    if verdict in ("matched", "semantic_pass"):
+        reason += " This comparison does not independently verify frozen path coverage or output provenance."
     if options.preset != "strict":
         reason = reason.replace("only platform-dependent field differences", "only explicitly configured minor differences")
         reason += " Comparator=" + json.dumps(asdict(options), sort_keys=True, separators=(",", ":"))
@@ -893,6 +985,36 @@ def compare_bundles(
         behavior_verdict=verdict,
         verdict_reason=reason,
         dimensions=dims,
+    )
+
+
+def _bundle_dimension_available(bundle: dict[str, Any], dimension: str) -> bool:
+    observation = bundle.get("observations", {}).get(dimension, {})
+    return (
+        observation.get("status") == "observed"
+        and bundle.get("coverage", {}).get("dimensions", {}).get(dimension) == "observed"
+        and (dimension == "processes" or not observation.get("limitations"))
+        and not any(
+            diagnostic.get("severity") == "error" and diagnostic.get("dimension") in (None, dimension)
+            for diagnostic in bundle.get("collectorDiagnostics", [])
+        )
+    )
+
+
+def _silent_filesystem_corroboration(
+    source: dict[str, Any], target: dict[str, Any], policy: dict[str, Any], options: ComparisonOptions,
+) -> bool:
+    filesystem_policy = policy.get("filesystem", {})
+    includes = filesystem_policy.get("include", [])
+    if not includes or any(pattern.replace("\\", "/") in ("*", "**", "**/*") for pattern in includes):
+        return False
+    if filesystem_policy.get("contentMode", "digest") != "digest":
+        return False
+    return all(
+        any(not _is_noise_event(event, filesystem_policy, options) for event in _filter_filesystem_events(
+            bundle.get("observations", {}).get("filesystem", {}).get("events", []), filesystem_policy
+        ))
+        for bundle in (source, target)
     )
 
 
@@ -933,13 +1055,14 @@ def derive_behavior_verdict(
 
     statuses = [d["status"] for d in applicable.values()]
 
-    if all(s == "matched" for s in statuses):
+    all_observed = all(dimension.get("observed") for dimension in applicable.values())
+    if all_observed and all(s == "matched" for s in statuses):
         return "matched", "All applicable observed dimensions matched."
 
     if any(s == "mismatched" for s in statuses):
         return "mismatched", "At least one applicable observed dimension is mismatched."
 
-    if all(s in ("matched", "semantic-match") for s in statuses) and any(s == "semantic-match" for s in statuses):
+    if all_observed and all(s in ("matched", "semantic-match") for s in statuses) and any(s == "semantic-match" for s in statuses):
         return "semantic_pass", "Applicable dimensions match with only platform-dependent field differences."
 
     if any(not dimension.get("observed") for dimension in applicable.values()):

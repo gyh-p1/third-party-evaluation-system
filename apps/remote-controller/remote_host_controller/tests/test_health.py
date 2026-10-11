@@ -18,11 +18,16 @@ def test_health_reports_controller_identity():
     # `checkedAt` is a per-request timestamp, so compare everything else exactly
     # and then validate the volatile field separately.
     readiness = payload.pop("runnerReadiness")
+    identity = payload.pop("implementationIdentity")
+    assert identity["available"] is True
+    assert set(identity["components"]) == {"controller", "evaluationCore"}
     assert payload == {
         "status": "ok",
         "service": "remote-host-controller",
         "version": "1.0.0",
         "contractSetHash": compute_contract_set_hash(),
+        "supportedEvaluationModes": ["build-and-run", "build-only"],
+        "supportedJobKinds": ["comparison", "source-preflight"],
         "runnerMode": "mock",
         "ready": True,
         "comparison": {
@@ -30,6 +35,7 @@ def test_health_reports_controller_identity():
             "text_tokens": [],
             "system_noise_patterns": [],
             "tolerate_minor": True,
+            "workspace_path_pairs": [],
         },
     }
     assert set(readiness) == {

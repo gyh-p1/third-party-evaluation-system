@@ -66,19 +66,23 @@ def test_interrupted_comparison_job_is_not_replayed_and_gets_canonical_report(tm
     assert lifecycle.prepare_calls == ["windows-vm-agent-x64"]
     assert report["kind"] == "codeconvert-evaluation-report"
     assert report["jobStatus"] == "INFRA_ERROR"
-    assert report["jobPhase"] == "FINISHED"
+    assert report["jobPhase"] == "CLEANING"
     assert report["schemaVersion"] == "3.0"
     assert report["outcome"]["codeVerdict"] == "inconclusive"
     assert report["outcome"]["behaviorVerdict"] == "inconclusive"
     assert report["outcome"]["failure"]["type"] == "CONTROLLER_UNAVAILABLE"
     assert (job_dir / "evaluation_report.md").is_file()
     assert final_state["status"] == "INFRA_ERROR"
-    assert final_state["jobPhase"] == "FINISHED"
+    assert final_state["jobPhase"] == "CLEANING"
+    assert final_state["closure_blocked"]
+    assert service._has_active_job()
+    closure = json.loads((job_dir / "closure.json").read_text(encoding="utf-8"))
+    assert not closure["cleanupConfirmed"]
     transitions = [
         json.loads(line)["toPhase"]
         for line in (job_dir / "lifecycle.jsonl").read_text(encoding="utf-8").splitlines()
     ]
-    assert transitions == ["CLEANING", "FINISHED"]
+    assert transitions == ["CLEANING"]
     assert service.ready is True
 
 

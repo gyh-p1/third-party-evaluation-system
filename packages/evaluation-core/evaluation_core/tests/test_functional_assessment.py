@@ -63,6 +63,31 @@ def test_positive_obligation_passes_with_independent_oracle_and_complete_evidenc
     validate_evaluation_contract(result)
 
 
+def test_source_baseline_uses_independent_assertions_and_does_not_require_zero_exit():
+    from evaluation_core.source_preflight import assess_source_baseline
+    source, _, _ = _evidence()
+    source["execution"]["exitCode"] = 7
+    assert assess_source_baseline(source, _profile())["status"] == "PASS"
+    assert assess_source_baseline(source, None)["status"] == "UNVERIFIED"
+    source["execution"]["stdout"]["structuredValue"] = {"ok": False}
+    assert assess_source_baseline(source, _profile())["status"] == "UNVERIFIED"
+
+
+def test_global_collector_error_does_not_satisfy_oracle():
+    source, target, comparison = _evidence()
+    target["collectorDiagnostics"].append({"code": "CAPTURE_FAILED", "severity": "error", "dimension": None, "message": "capture failed"})
+    assert _status(_profile(), source, target, comparison) == ("INCONCLUSIVE", "dimension-unobserved")
+
+
+def test_explicit_exit_oracle_can_assess_valid_silent_execution():
+    source, target, comparison = _evidence()
+    profile = _profile()
+    profile["obligations"][0]["assertions"] = [{"channel": "exitCode", "pointer": "", "expected": source["execution"]["exitCode"]}]
+    target["execution"]["exitCode"] = source["execution"]["exitCode"]
+    comparison["dimensions"]["output"]["status"] = "inconclusive"
+    assert _status(profile, source, target, comparison) == ("PASS", "matched")
+
+
 def test_target_field_change_and_omission_are_failures():
     source, target, comparison = _evidence()
     target["execution"]["stdout"]["structuredValue"] = {"ok": False}

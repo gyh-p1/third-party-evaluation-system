@@ -132,6 +132,7 @@ def create_app(
         vm_lifecycle=lifecycle,
         job_worker=job_worker,
         dual_run_orchestrator=dual_run_orchestrator,
+        comparison_options=asdict(settings.comparison),
     )
     app.state.job_service = job_service
     app.state.runner_profiles = runner_profiles
@@ -160,8 +161,11 @@ def create_app(
             "service": SERVICE_NAME,
             "version": VERSION,
             "contractSetHash": app.state.contract_set_hash,
+            "supportedEvaluationModes": ["build-and-run", "build-only"],
+            "supportedJobKinds": ["comparison", "source-preflight"],
+            "implementationIdentity": job_service._controller_identity(),
             "runnerMode": app.state.runner_mode,
-            "ready": job_service.ready and app.state.contract_manifest_error is None,
+            "ready": job_service.ready and app.state.contract_manifest_error is None and not job_service._controller_identity()["restartRequired"],
             "comparison": asdict(settings.comparison),
             "runnerReadiness": runner_readiness,
         }

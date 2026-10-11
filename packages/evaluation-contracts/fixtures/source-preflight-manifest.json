@@ -1,0 +1,5 @@
+{
+  "schemaVersion": "1.0", "kind": "codeconvert-source-preflight-manifest", "caseId": "fixture-source-only",
+  "conversionDirection": "cpp-to-python", "evaluationMode": "build-only", "inputProfileRef": "input_profile.json",
+  "source": {"os": "windows", "arch": "x64", "artifactLanguage": "cpp", "buildCommand": ["mock-compile"]}
+}

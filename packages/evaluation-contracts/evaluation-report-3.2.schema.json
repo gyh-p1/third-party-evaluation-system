@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/evaluation-report-3.2.schema.json",
+  "title": "CodeConvert EvaluationReport 3.2 (Build Only)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "kind", "jobId", "caseId", "jobStatus", "jobPhase",
+    "runs", "comparisonRef", "outcome", "artifacts", "createdAt", "evaluationMode", "buildAssessment"
+  ],
+  "properties": {
+    "schemaVersion": {"const": "3.2"},
+    "kind": {"const": "codeconvert-evaluation-report"},
+    "jobId": {"type": "string", "minLength": 1},
+    "caseId": {"type": "string", "minLength": 1},
+    "jobStatus": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/jobStatus"},
+    "jobPhase": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/jobPhase"},
+    "runs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "target"],
+      "properties": {
+        "source": {"$ref": "#/$defs/sourceRun"},
+        "target": {"$ref": "#/$defs/targetRun"}
+      }
+    },
+    "comparisonRef": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "null"}
+      ]
+    },
+    "evaluationMode": {"const": "build-only"},
+    "buildAssessment": {"$ref": "#/$defs/buildAssessment"},
+    "outcome": {"$ref": "#/$defs/outcome"},
+    "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifactRef"}},
+    "createdAt": {"type": "string", "format": "date-time"},
+    "isolation": {"oneOf": [{"$ref": "#/$defs/isolation"}, {"type": "null"}]}
+  },
+  "$defs": {
+    "buildAssessment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "target"],
+      "properties": {
+        "source": {"enum": ["passed", "failed", "inconclusive"]},
+        "target": {"enum": ["passed", "failed", "inconclusive"]}
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "category", "reason"],
+      "properties": {
+        "type": {"type": "string", "minLength": 1},
+        "category": {"enum": ["code", "behavior", "evidence", "policy", "environment"]},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "lifecycleStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "attempts", "failure"],
+      "properties": {
+        "status": {"enum": ["PASSED", "FAILED", "SKIPPED"]},
+        "attempts": {"type": "integer", "minimum": 0},
+        "failure": {"oneOf": [{"$ref": "#/$defs/failure"}, {"type": "null"}]}
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "arch", "artifactLanguage"],
+      "properties": {
+        "os": {"type": "string", "minLength": 1},
+        "arch": {"type": "string", "minLength": 1},
+        "artifactLanguage": {"type": "string", "minLength": 1}
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runnerId", "provider", "vmName", "baselineSnapshot"],
+      "properties": {
+        "runnerId": {"type": "string", "minLength": 1},
+        "provider": {"type": "string", "minLength": 1},
+        "vmName": {"type": "string", "minLength": 1},
+        "baselineSnapshot": {"type": "string", "minLength": 1}
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["performed", "evidenceBundleRef"],
+      "properties": {
+        "performed": {"type": "boolean"},
+        "evidenceBundleRef": {"type": ["string", "null"]}
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preflight", "cleanup", "contaminated", "environmentStatus", "runnerStateAfter"],
+      "properties": {
+        "preflight": {"$ref": "#/$defs/lifecycleStep"},
+        "cleanup": {"$ref": "#/$defs/lifecycleStep"},
+        "contaminated": {"type": "boolean"},
+        "environmentStatus": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/environmentStatus"},
+        "runnerStateAfter": {
+          "oneOf": [
+            {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/runnerStateAfter"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "roleRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runRole", "runtime", "runner", "execution", "lifecycle", "failure"],
+      "properties": {
+        "runRole": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/runRole"},
+        "runtime": {"$ref": "#/$defs/runtime"},
+        "runner": {"oneOf": [{"$ref": "#/$defs/runner"}, {"type": "null"}]},
+        "execution": {"$ref": "#/$defs/execution"},
+        "lifecycle": {"$ref": "#/$defs/lifecycle"},
+        "failure": {"oneOf": [{"$ref": "#/$defs/failure"}, {"type": "null"}]}
+      }
+    },
+    "sourceRun": {
+      "allOf": [
+        {"$ref": "#/$defs/roleRun"},
+        {"type": "object", "properties": {"runRole": {"const": "source"}}}
+      ]
+    },
+    "targetRun": {
+      "allOf": [
+        {"$ref": "#/$defs/roleRun"},
+        {"type": "object", "properties": {"runRole": {"const": "target"}}}
+      ]
+    },
+    "evidenceCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "applicableDimensions",
+        "observedDimensions",
+        "matchedDimensions",
+        "mismatchedDimensions",
+        "inconclusiveDimensions",
+        "coverageRatio"
+      ],
+      "properties": {
+        "applicableDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "observedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "matchedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "mismatchedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "inconclusiveDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "sufficientDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
+        "insufficiencyReasons": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "coverageRatio": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runVerdict", "codeVerdict", "behaviorVerdict", "environmentStatus",
+        "evidenceCoverage", "failure", "verdictReason"
+      ],
+      "properties": {
+        "runVerdict": {"const": "not-evaluated"},
+        "codeVerdict": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/codeVerdict"},
+        "behaviorVerdict": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/behaviorVerdict"},
+        "environmentStatus": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/environmentStatus"},
+        "evidenceCoverage": {"$ref": "#/$defs/evidenceCoverage"},
+        "failure": {"oneOf": [{"$ref": "#/$defs/failure"}, {"type": "null"}]},
+        "verdictReason": {"type": "string", "minLength": 1}
+      }
+    },
+    "artifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "path", "digest"],
+      "properties": {
+        "kind": {"enum": ["input-profile", "source-bundle", "target-bundle", "comparison", "report", "raw-evidence"]},
+        "path": {"type": "string", "minLength": 1},
+        "digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "isolationAlarm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1},
+        "declaredPolicy": {"type": "string"},
+        "observedClass": {"type": "string"},
+        "target": {"type": "string"},
+        "message": {"type": "string", "minLength": 1}
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["permitted", "gateReasons", "consistent", "alarms"],
+      "properties": {
+        "networkMode": {"type": "string"},
+        "egressPolicy": {"type": "string"},
+        "blockedRanges": {"type": "array", "items": {"type": "string"}},
+        "allowedRanges": {"type": "array", "items": {"type": "string"}},
+        "verifiedBy": {"type": "string"},
+        "verifiedAt": {"type": "string"},
+        "verificationMethod": {"type": "string"},
+        "permitted": {"type": "boolean"},
+        "gateReasons": {"type": "array", "items": {"type": "string"}},
+        "consistent": {"type": "boolean"},
+        "alarms": {"type": "array", "items": {"$ref": "#/$defs/isolationAlarm"}}
+      }
+    }
+  },
+  "allOf": [{
+    "if": {"required": ["evaluationMode"], "properties": {"evaluationMode": {"const": "build-only"}}},
+    "then": {
+      "required": ["buildAssessment"],
+      "properties": {
+        "comparisonRef": {"type": "null"},
+        "runs": {"properties": {
+          "source": {"properties": {"execution": {"properties": {"performed": {"const": false}}}}},
+          "target": {"properties": {"execution": {"properties": {"performed": {"const": false}}}}}
+        }},
+        "outcome": {"properties": {
+          "runVerdict": {"const": "not-evaluated"}, "codeVerdict": {"const": "inconclusive"},
+          "behaviorVerdict": {"const": "inconclusive"},
+          "evidenceCoverage": {"properties": {
+            "applicableDimensions": {"const": 0}, "observedDimensions": {"const": 0},
+            "matchedDimensions": {"const": 0}, "mismatchedDimensions": {"const": 0},
+            "inconclusiveDimensions": {"const": 0}, "sufficientDimensions": {"const": 0},
+            "coverageRatio": {"const": 0}
+          }}
+        }},
+        "artifacts": {"items": {"not": {"properties": {"kind": {"const": "comparison"}}, "required": ["kind"]}}}
+      }
+    }
+  }]
+}

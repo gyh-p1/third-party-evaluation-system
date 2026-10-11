@@ -43,6 +43,8 @@ def create_app(
     resolved_workspaces_dir.mkdir(parents=True, exist_ok=True)
     capabilities = (capability_detector or detect_agent_capabilities)(settings.languages)
     contract_set_hash = build_contract_set_manifest()["contractSetHash"]
+    from evaluation_core.implementation_identity import implementation_identity
+    startup_identity = implementation_identity("vmAgent", Path(__file__).resolve().parents[1])
 
     app = FastAPI(title="CodeConvert VM Agent", version=AGENT_VERSION)
     app.state.workspaces_dir = resolved_workspaces_dir
@@ -66,10 +68,13 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict:
+        current = implementation_identity("vmAgent", Path(__file__).resolve().parents[1])
         return {
             "status": "ok",
             "version": AGENT_VERSION,
+            "implementationIdentity": {**startup_identity, "restartRequired": not current["available"] or current != startup_identity},
             "contractSetHash": contract_set_hash,
+            "supportedEvaluationModes": ["build-and-run", "build-only"],
             "os": capabilities["os"],
             "arch": capabilities["arch"],
             "languages": list(capabilities["languages"]),
@@ -104,6 +109,15 @@ def create_app(
                         },
                     )
                 return cached_bundle
+        current_identity = implementation_identity("vmAgent", Path(__file__).resolve().parents[1])
+        if not current_identity["available"] or current_identity != startup_identity:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "AGENT_IMPLEMENTATION_CHANGED_RESTART_REQUIRED",
+                    "reason": "Agent product files changed after startup; restart before accepting new runs",
+                },
+            )
         job_id = _require_text(payload, "jobId")
         case_id = payload.get("caseId") or job_id
         if not isinstance(case_id, str) or not case_id:
@@ -114,6 +128,7 @@ def create_app(
         manifest = payload.get("manifest")
         if not isinstance(manifest, dict):
             raise HTTPException(status_code=400, detail="manifest is required")
+        build_only = manifest.get("evaluationMode") == "build-only"
 
         phase_events: list[dict] = []
         collector_diagnostics: list[dict] = []
@@ -138,7 +153,7 @@ def create_app(
             runtime_context=runtime_context,
         )
         observation_policy = input_profile.get("observationPolicy") or {}
-        dimensions = set(observation_policy.get("dimensions") or ["output"])
+        dimensions = set() if build_only else set(observation_policy.get("dimensions") or ["output"])
         process_result: dict[str, Any] | None = None
         execution_result: dict[str, Any] | None = None
         filesystem_before = None
@@ -163,20 +178,32 @@ def create_app(
                 })
 
         def respond(build: dict, execution: dict) -> dict:
-            observations, diagnostics = build_observations(
-                workspace=workspace,
-                dimensions=dimensions,
-                filesystem_before=filesystem_before,
-                observation_policy=observation_policy,
-                initial_diagnostics=collector_diagnostics,
-                process_result=process_result,
-                execution_result=execution_result,
-                filesystem_initial_error=filesystem_initial_error,
-                max_observed_files=settings.max_observed_files,
-                max_file_bytes=settings.max_file_bytes,
-                max_snapshot_bytes=settings.max_snapshot_bytes,
-                snapshotter=snapshot_workspace,
-            )
+            if build_only:
+                observations = {
+                    name: {"status": "not-applicable", "events": [],
+                           "limitations": ["behavior not evaluated in build-only mode"]}
+                    for name in ("output", "filesystem", "processes", "registry", "network")
+                }
+                diagnostics = list(collector_diagnostics)
+                diagnostics.append({
+                    "code": "BUILD_ONLY_EXECUTION_SKIPPED", "severity": "info",
+                    "dimension": None, "message": "Sample execution and behavior collection were not requested.",
+                })
+            else:
+                observations, diagnostics = build_observations(
+                    workspace=workspace,
+                    dimensions=dimensions,
+                    filesystem_before=filesystem_before,
+                    observation_policy=observation_policy,
+                    initial_diagnostics=collector_diagnostics,
+                    process_result=process_result,
+                    execution_result=execution_result,
+                    filesystem_initial_error=filesystem_initial_error,
+                    max_observed_files=settings.max_observed_files,
+                    max_file_bytes=settings.max_file_bytes,
+                    max_snapshot_bytes=settings.max_snapshot_bytes,
+                    snapshotter=snapshot_workspace,
+                )
             result = _evidence_response(
                 job_id, case_id, run_role, build, execution,
                 diagnostics, observations,
@@ -253,6 +280,13 @@ def create_app(
             build_end = _utc_now()
             phase_events.append({"phase": "BUILDING_" + run_role.upper(), "startedAt": build_start, "endedAt": build_end})
             build = _evidence_build(_successful_skipped_step(), status="completed")
+
+        if build_only:
+            execution = _evidence_execution(
+                status="unavailable", exit_code=None, duration_ms=0, timed_out=False,
+                stdout="", stderr="",
+            )
+            return respond(build, execution)
 
         run_command = manifest.get("runCommand")
         if not run_command:

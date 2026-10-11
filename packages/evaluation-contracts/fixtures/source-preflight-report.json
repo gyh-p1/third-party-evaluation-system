@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "1.0", "kind": "codeconvert-source-preflight-report", "jobId": "fixture-job", "caseId": "fixture-source-only",
+  "jobStatus": "INFRA_ERROR", "jobPhase": "FINISHED", "evaluationMode": "build-only",
+  "sourceRuntime": {"os": "windows", "arch": "x64", "artifactLanguage": "cpp"}, "buildAssessment": "inconclusive",
+  "executionAssessment": "not-requested", "baselineAssessment": {"status": "NOT_APPLICABLE", "reasons": ["fixture: not requested"]},
+  "evidenceBundleRef": null, "cleanup": {"status": "not-started", "reason": null},
+  "failure": "fixture: rejected before acquire", "createdAt": "2026-10-11T00:00:00Z"
+}

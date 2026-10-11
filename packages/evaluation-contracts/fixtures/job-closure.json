@@ -1,0 +1,6 @@
+{
+  "schemaVersion": "1.0", "kind": "codeconvert-job-closure", "jobId": "fixture-job", "caseId": "fixture-source-only",
+  "complete": false, "cleanupConfirmed": true, "cleanupRecords": {}, "issues": ["fixture: report missing"], "artifactDigests": {},
+  "roles": {"source": {"build": "inconclusive", "execution": "unavailable", "frozenSourceObligations": "NOT_APPLICABLE"}},
+  "oracleStatus": "NOT_APPLICABLE", "programOutputProvenance": "UNVERIFIED", "checkedAt": "2026-10-11T00:00:00Z"
+}

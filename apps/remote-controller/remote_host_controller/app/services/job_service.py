@@ -6,6 +6,8 @@ import shutil
 import stat
 import time
 import uuid
+import hashlib
+from threading import Lock
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,17 +50,6 @@ class AdmissionBlockedError(RuntimeError):
         self.action = action
 
 
-_EXECUTION_PHASES = {
-    "RUNNING_SOURCE",
-    "COLLECTING_SOURCE",
-    "RESTORING_TARGET",
-    "RUNNING_TARGET",
-    "COLLECTING_TARGET",
-    "COMPARING",
-    "CLEANING",
-}
-
-
 class JobService:
     def __init__(
         self,
@@ -69,6 +60,7 @@ class JobService:
         job_worker: JobWorker | None = None,
         dual_run_orchestrator: Any = None,
         accepted_classifier_sha256: frozenset[str] | None = None,
+        comparison_options: dict[str, Any] | None = None,
     ):
         self.jobs_dir = Path(jobs_dir)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
@@ -84,8 +76,19 @@ class JobService:
             from evaluation_core.submission_admission import SANCTIONED_CLASSIFIER_SHA256
             accepted_classifier_sha256 = SANCTIONED_CLASSIFIER_SHA256
         self.accepted_classifier_sha256 = accepted_classifier_sha256
+        self._submission_lock = Lock()
+        self.comparison_options = comparison_options or {}
+        self._startup_identity = self._controller_file_identity()
 
-    def submit_comparison_capsule(
+    def submit_comparison_capsule(self, **kwargs: Any) -> dict[str, str]:
+        if not self._submission_lock.acquire(blocking=False):
+            raise ControllerBusyError("controller_busy")
+        try:
+            return self._submit_comparison_capsule(**kwargs)
+        finally:
+            self._submission_lock.release()
+
+    def _submit_comparison_capsule(
         self,
         *,
         capsule_bytes: bytes,
@@ -94,10 +97,31 @@ class JobService:
         target_lang: str,
         classification: dict[str, Any],
         batch_auth: dict[str, Any],
+        source_preflight: bool = False,
+        submission_id: str | None = None,
     ) -> dict[str, str]:
         if not capsule_bytes:
             raise ValueError("comparison capsule is empty")
-        if not self.ready:
+        if not isinstance(classification, dict) or not isinstance(batch_auth, dict):
+            raise ValueError("classification and batchAuthorization must be JSON objects")
+        submission_identity = {
+            "caseId": case_id, "os": target_os, "language": target_lang, "sourcePreflight": source_preflight,
+            "capsuleHash": "sha256:" + hashlib.sha256(capsule_bytes).hexdigest(),
+            "classificationHash": "sha256:" + hashlib.sha256(json.dumps(classification, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+            "authorizationHash": "sha256:" + hashlib.sha256(json.dumps(batch_auth, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+        }
+        if submission_id is not None:
+            if not submission_id.strip() or len(submission_id) > 128:
+                raise ValueError("submissionId must be a nonempty string of at most 128 characters")
+            for recorded_path in self.jobs_dir.glob("*/request.json"):
+                recorded = self._load_json(recorded_path)
+                if recorded.get("submissionId") == submission_id:
+                    if recorded.get("submissionIdentity") != submission_identity:
+                        raise ValueError("submissionId already refers to different frozen inputs or authorization")
+                    state_path = recorded_path.parent / "state.json"
+                    existing = self._load_json(state_path) if state_path.is_file() else {}
+                    return {"jobId": recorded_path.parent.name, "jobStatus": existing.get("status", "RECOVERY_REQUIRED")}
+        if not self.ready or self._controller_identity()["restartRequired"]:
             raise ControllerNotReadyError("controller_not_ready")
         if self._has_active_job():
             raise ControllerBusyError("controller_busy")
@@ -111,9 +135,9 @@ class JobService:
             (job_dir / "input.zip").write_bytes(capsule_bytes)
             workdir = job_dir / "workdir"
             workdir.mkdir()
-            self._extract_comparison_capsule(job_dir / "input.zip", job_dir, workdir)
+            self._extract_comparison_capsule(job_dir / "input.zip", job_dir, workdir, source_preflight=source_preflight)
 
-            comp_manifest_path = job_dir / "comparison_manifest.json"
+            comp_manifest_path = self._manifest_path(job_dir)
             if not comp_manifest_path.exists():
                 raise ValueError("comparison_manifest.json not found in capsule")
 
@@ -121,12 +145,11 @@ class JobService:
             from remote_host_controller.app.services.comparison_manifest import (
                 validate_comparison_identity,
             )
-            validate_comparison_identity(
-                comparison_manifest,
-                case_id=case_id,
-                target_os=target_os,
-                target_lang=target_lang,
-            )
+            if source_preflight:
+                from remote_host_controller.app.services.comparison_manifest import validate_source_preflight_identity
+                validate_source_preflight_identity(comparison_manifest, case_id=case_id, source_os=target_os, source_lang=target_lang)
+            else:
+                validate_comparison_identity(comparison_manifest, case_id=case_id, target_os=target_os, target_lang=target_lang)
 
             # Safety-admission gate (Spec05 / T01-d): the job is refused unless the
             # accompanying classification admits it AND the batch authorization is
@@ -142,6 +165,13 @@ class JobService:
             )
 
             input_profile = self._load_json(job_dir / "input_profile.json")
+            from evaluation_core.evaluation_contracts import validate_evaluation_contract
+            validate_evaluation_contract(input_profile)
+            if input_profile.get("kind") != "codeconvert-input-profile":
+                raise ValueError("input_profile.json must contain an InputProfile")
+            from remote_host_controller.app.services.comparison_manifest import validate_build_only_profile
+
+            validate_build_only_profile(comparison_manifest, input_profile)
             functional_profile = input_profile.get("functionalProfile")
             if functional_profile is not None:
                 from evaluation_core.functional_assessment import validate_functional_profile
@@ -168,8 +198,13 @@ class JobService:
                 job_dir / "request.json",
                 {
                     "caseId": case_id,
-                    "targetOs": target_os,
-                    "targetLang": target_lang,
+                    "sourceOs" if source_preflight else "targetOs": target_os,
+                    "sourceLang" if source_preflight else "targetLang": target_lang,
+                    "jobKind": "source-preflight" if source_preflight else "comparison",
+                    "submissionId": submission_id, "submissionIdentity": submission_identity,
+                    "controllerIdentity": self._controller_identity(),
+                    "comparisonOptions": self.comparison_options,
+                    "evaluationMode": comparison_manifest.get("evaluationMode", "build-and-run"),
                 },
             )
         except Exception:
@@ -211,7 +246,7 @@ class JobService:
             runner_assignments=(
                 {
                     "source": assignments.source.id,
-                    "target": assignments.target.id,
+                    "target": assignments.target.id if assignments.target else None,
                 }
                 if assignments
                 else {"source": None, "target": None}
@@ -220,6 +255,11 @@ class JobService:
             status=JobStatus.QUEUED,
             message="comparison evaluation queued",
         )
+        state["evaluation_mode"] = comparison_manifest.get("evaluationMode", "build-and-run")
+        state["job_kind"] = "source-preflight" if source_preflight else "comparison"
+        if source_preflight:
+            state["source_os"], state["source_lang"] = target_os, target_lang
+            state["target_os"], state["target_lang"] = None, None
         self._save_state(job_dir, state)
 
         if assignments is None:
@@ -338,18 +378,19 @@ class JobService:
         job_id: str,
         state: dict[str, Any],
         source_runner: RunnerProfile,
-        target_runner: RunnerProfile,
+        target_runner: RunnerProfile | None,
     ) -> dict[str, str]:
         job_dir = self.jobs_dir / job_id
         comparison_manifest = {
+            "evaluationMode": state.get("evaluation_mode", "build-and-run"),
             "source": {
                 "os": source_runner.os,
                 "arch": source_runner.arch,
                 "artifactLanguage": "unknown",
             },
             "target": {
-                "os": target_runner.os,
-                "arch": target_runner.arch,
+                "os": target_runner.os if target_runner else "unknown",
+                "arch": target_runner.arch if target_runner else "unknown",
                 "artifactLanguage": "unknown",
             },
         }
@@ -361,13 +402,15 @@ class JobService:
         self._save_state(job_dir, state)
 
         try:
+            if self._controller_identity()["restartRequired"]:
+                raise ControllerNotReadyError("Controller product files changed after startup; restart required")
             from remote_host_controller.app.services.job_staging import (
                 verify_staging_manifest,
             )
 
             verify_staging_manifest(job_dir)
             comparison_manifest = self._load_json(
-                job_dir / "comparison_manifest.json"
+                self._manifest_path(job_dir)
             )
             self.dual_run_orchestrator.execute(
                 job_id=job_id,
@@ -382,8 +425,7 @@ class JobService:
             failure = classify_failure(exc, phase=phase)
             reason = failure.message
             execution_attempted = (
-                str(state.get("jobPhase") or state.get("phase") or "")
-                in _EXECUTION_PHASES
+                bool(state.get("attempted_roles"))
             )
             self._write_log(job_dir, reason)
             if state.get("jobPhase") not in {
@@ -396,34 +438,26 @@ class JobService:
                 "message": reason,
                 "last_error": failure.to_dict(),
             })
-            if failure.code == FailureCode.RUNTIME_UNAVAILABLE or (
-                failure.code == FailureCode.AGENT_UNAVAILABLE
-                and execution_attempted
-            ):
-                report = self._build_controller_failure_report(
-                    job_id=job_id,
-                    state=state,
-                    source_runner=source_runner,
-                    target_runner=target_runner,
-                    comparison_manifest=comparison_manifest,
-                    failure=failure,
-                    execution_attempted=execution_attempted,
-                )
-                self._persist_failure_report(job_dir, state, report)
+            report = self._build_controller_failure_report(
+                job_id=job_id, state=state, source_runner=source_runner,
+                target_runner=target_runner, comparison_manifest=comparison_manifest,
+                failure=failure, execution_attempted=execution_attempted,
+            )
+            self._persist_failure_report(job_dir, state, report)
             if state.get("jobPhase") != JobPhase.FINISHED.value:
                 self._persist_phase(job_dir, state, JobPhase.FINISHED)
             return {"jobId": job_id, "jobStatus": JobStatus.INFRA_ERROR.value}
 
         # Update state with final status
         state.update({
-            "status": "COMPLETED",
+            "status": state.get("status", "COMPLETED"),
             "updated_at": self._now(),
-            "message": "comparison evaluation completed",
+            "message": state.get("message") if state.get("closure_blocked") else "evaluation completed",
         })
         self._save_state(job_dir, state)
         self._write_log(job_dir, "comparison job finished")
 
-        return {"jobId": job_id, "jobStatus": "COMPLETED"}
+        return {"jobId": job_id, "jobStatus": state["status"]}
 
     def get_state(self, job_id: str) -> dict[str, Any]:
         return self._load_json(self._job_dir(job_id) / "state.json")
@@ -448,6 +482,46 @@ class JobService:
     def get_logs(self, job_id: str) -> str:
         return (self._job_dir(job_id) / "controller.log").read_text(encoding="utf-8")
 
+    def get_closure(self, job_id: str) -> dict[str, Any]:
+        return self._load_json(self._job_dir(job_id) / "closure.json")
+
+    def get_original_artifact(self, job_id: str, relative: str) -> bytes:
+        allowed = {"comparison_manifest.json", "source_preflight_manifest.json", "input_profile.json",
+            "metadata.json", "request.json", "classification.json", "batch-authorization.json",
+            "staging-manifest.json", "lifecycle.jsonl", "functional_assessment.json", "comparison/result.json"}
+        allowed.update("evidence/" + role + suffix for role in ("source", "target")
+            for suffix in (".json", "-request.json", "-response.json", "-response.body", "-identity.json", "-call.json"))
+        if relative not in allowed:
+            raise ValueError("artifact is not an exportable job evidence record")
+        root = self._job_dir(job_id)
+        path = root / relative
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            raise ValueError("unsafe artifact path")
+        return path.read_bytes()
+
+    def append_annotation(self, job_id: str, value: dict[str, Any]) -> dict[str, Any]:
+        from evaluation_core.evaluation_contracts import validate_evaluation_contract
+        if not isinstance(value, dict) or set(value) - {"author", "reason", "note", "supersedes"}:
+            raise ValueError("annotation accepts only author, reason, note and supersedes")
+        record = {**value, "supersedes": value.get("supersedes"), "schemaVersion": "1.0",
+            "kind": "codeconvert-job-annotation", "jobId": job_id, "annotationId": uuid.uuid4().hex,
+            "createdAt": self._now(), "originalVerdictUnchanged": True}
+        validate_evaluation_contract(record)
+        with self._submission_lock:
+            previous = self.get_annotations(job_id)
+            if record["supersedes"] and not any(item["annotationId"] == record["supersedes"] for item in previous):
+                raise ValueError("supersedes must reference an existing annotation in this job")
+            path = self._job_dir(job_id) / "annotations.jsonl"
+            with path.open("a", encoding="utf-8", newline="\n") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        return record
+
+    def get_annotations(self, job_id: str) -> list[dict[str, Any]]:
+        path = self._job_dir(job_id) / "annotations.jsonl"
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
     def reconcile_interrupted_jobs(self) -> None:
         if self.vm_lifecycle is not None:
             for profile in self.runner_profiles:
@@ -464,6 +538,8 @@ class JobService:
                 interrupted.append((state_path.parent, state))
 
         for job_dir, state in interrupted:
+            if "acquired_roles" not in state and state.get("jobPhase") not in ("QUEUED", "PREPARING_SOURCE"):
+                state["cleanup_unknown"] = True
             reason = (
                 "Controller restarted before complete comparison evidence was persisted; "
                 "the code was not replayed and the result is inconclusive"
@@ -475,11 +551,12 @@ class JobService:
             profiles = {profile.id: profile for profile in self.runner_profiles}
             source_runner = profiles.get(source_id)
             target_runner = profiles.get(target_id)
-            manifest_path = job_dir / "comparison_manifest.json"
+            manifest_path = self._manifest_path(job_dir)
             if manifest_path.is_file():
                 comparison_manifest = self._load_json(manifest_path)
             else:
                 comparison_manifest = {
+                    "evaluationMode": state.get("evaluation_mode", "build-and-run"),
                     "source": {
                         "os": source_runner.os if source_runner else state.get("target_os", "unknown"),
                         "arch": source_runner.arch if source_runner else "x64",
@@ -514,7 +591,7 @@ class JobService:
                 target_runner=target_runner,
                 comparison_manifest=comparison_manifest,
                 failure=failure,
-                execution_attempted=True,
+                execution_attempted=bool(state.get("attempted_roles")),
             )
             self._persist_failure_report(job_dir, state, report)
             self._persist_phase(job_dir, state, JobPhase.FINISHED)
@@ -610,6 +687,19 @@ class JobService:
         )
 
         job_dir = self._job_dir(job_id)
+        if state.get("job_kind") == "source-preflight":
+            from evaluation_core.source_preflight import build_source_preflight_report
+            evidence_path = job_dir / "evidence/source.json"
+            bundle = self._load_json(evidence_path) if evidence_path.is_file() else None
+            return build_source_preflight_report(
+                job_id=job_id, case_id=state["case_id"], manifest=comparison_manifest,
+                input_profile=self._load_json(job_dir / "input_profile.json"), bundle=bundle,
+                cleanup=state.get("source_cleanup") or {
+                    "status": state.get("cleanup_records", {}).get("source", {}).get("status", "unknown" if state.get("acquired_roles") else "not-started"),
+                    "reason": state.get("cleanup_records", {}).get("source", {}).get("reason"),
+                },
+                failure=failure.message,
+            )
         source_ref = "evidence/source.json" if (job_dir / "evidence" / "source.json").is_file() else None
         target_ref = "evidence/target.json" if (job_dir / "evidence" / "target.json").is_file() else None
         comparison_ref = (
@@ -633,12 +723,16 @@ class JobService:
             runner_state_after = str(lifecycle["state"]) if lifecycle else None
             if performed and lifecycle and runner_state_after != "READY":
                 contaminated = True
-            if performed and lifecycle and not contaminated:
+            recorded_cleanup = state.get("cleanup_records", {}).get(role)
+            if recorded_cleanup and recorded_cleanup["status"] == "passed":
+                contaminated = False
+                runner_state_after = recorded_cleanup.get("runnerStateAfter")
                 cleanup = {"status": "PASSED", "attempts": 1, "failure": None}
-            elif performed and contaminated:
+            elif performed or role in state.get("acquired_roles", []):
+                contaminated = True
                 cleanup_reason = str(
                     (lifecycle or {}).get("last_failure_reason")
-                    or "runner did not return to READY after execution"
+                    or "job-specific cleanup was not confirmed"
                 )
                 cleanup = {
                     "status": "FAILED",
@@ -726,7 +820,7 @@ class JobService:
             failure=report_failure,
             verdict_reason=failure.message,
         )
-        return build_evaluation_report_3_0(
+        report = build_evaluation_report_3_0(
             job_id=job_id,
             case_id=state["case_id"],
             job_status=JobStatus.INFRA_ERROR.value,
@@ -738,6 +832,13 @@ class JobService:
             artifacts=artifacts,
             created_at=self._now(),
         )
+        if comparison_manifest.get("evaluationMode") == "build-only":
+            from evaluation_core.report_builder import mark_build_only_report
+
+            source_bundle = self._load_json(job_dir / source_ref) if source_ref else None
+            target_bundle = self._load_json(job_dir / target_ref) if target_ref else None
+            mark_build_only_report(report, source_bundle, target_bundle)
+        return report
 
     def _persist_canonical_report(self, job_dir: Path, report: dict[str, Any]) -> None:
         from evaluation_core.evaluation_contracts import validate_evaluation_contract
@@ -747,8 +848,13 @@ class JobService:
         self._atomic_write_json(job_dir / "evaluation_report.json", report)
         atomic_write_text(
             job_dir / "evaluation_report.md",
-            render_evaluation_report_markdown(report, None),
+            render_evaluation_report_markdown(report, None) + self._evidence_layer_markdown(job_dir),
         )
+
+    @staticmethod
+    def _evidence_layer_markdown(job_dir: Path) -> str:
+        from remote_host_controller.app.services.job_closure import render_evidence_layers
+        return render_evidence_layers(job_dir)
 
     def _persist_failure_report(
         self,
@@ -779,13 +885,15 @@ class JobService:
             return False
 
     def _has_active_job(self) -> bool:
+        if any(not (path.parent / "state.json").is_file() for path in self.jobs_dir.glob("*/request.json")):
+            return True
         for state_path in self.jobs_dir.glob("*/state.json"):
             try:
                 state = self._load_json(state_path)
                 status = JobStatus(state.get("status"))
             except (FileNotFoundError, ValueError, TypeError):
-                continue
-            if status not in TERMINAL_STATUSES:
+                return True
+            if status not in TERMINAL_STATUSES or state.get("closure_blocked"):
                 return True
         return False
 
@@ -796,17 +904,39 @@ class JobService:
             raise FileNotFoundError(job_id)
         return job_dir
 
-    def _extract_comparison_capsule(self, zip_path: Path, job_dir: Path, workdir: Path) -> None:
+    @staticmethod
+    def _manifest_path(job_dir: Path) -> Path:
+        preflight = job_dir / "source_preflight_manifest.json"
+        return preflight if preflight.is_file() else job_dir / "comparison_manifest.json"
+
+    @staticmethod
+    def _controller_file_identity() -> dict:
+        from evaluation_core.implementation_identity import implementation_identity
+        return implementation_identity("controller", Path(__file__).resolve().parents[2])
+
+    def _controller_identity(self) -> dict:
+        current = self._controller_file_identity()
+        return {**self._startup_identity, "restartRequired": not current["available"] or current != self._startup_identity}
+
+    def _extract_comparison_capsule(self, zip_path: Path, job_dir: Path, workdir: Path, *, source_preflight: bool = False) -> None:
         try:
             with zipfile.ZipFile(zip_path) as zf:
                 names = set(zf.namelist())
-                required = {"comparison_manifest.json", "input_profile.json", "metadata.json"}
+                manifest_name = "source_preflight_manifest.json" if source_preflight else "comparison_manifest.json"
+                required = {manifest_name, "input_profile.json", "metadata.json"}
+                if len(names) != len(zf.namelist()):
+                    raise ValueError("capsule contains duplicate entries")
+                if any("\\" in name or ":" in name or name.startswith("/") or any(part in ("", ".", "..") for part in name.rstrip("/").split("/")) for name in names):
+                    raise ValueError("capsule contains ambiguous or unsafe paths")
+                allowed_roles = ("source",) if source_preflight else ("source", "target")
+                if any(name not in required and not name.startswith("fixtures/") and not any(name.startswith(role + "/") for role in allowed_roles) for name in names):
+                    raise ValueError("capsule contains unexpected root files or artifact roles")
                 missing = sorted(required - names)
                 if missing:
                     raise ValueError(f"comparison capsule missing required files: {', '.join(missing)}")
-                for role in ("source", "target"):
+                for role in allowed_roles:
                     prefix = f"{role}/"
-                    if not any(name.startswith(prefix) and name != prefix for name in names):
+                    if not any(name.startswith(prefix) and not name.endswith("/") for name in names):
                         raise ValueError(f"comparison capsule missing artifact tree: {prefix}")
                 for member in zf.infolist():
                     target_root = job_dir if member.filename in required else workdir
@@ -871,8 +1001,13 @@ class JobService:
         next_phase: JobPhase,
     ) -> None:
         from remote_host_controller.app.services.job_state import persist_job_phase
-
+        if next_phase == JobPhase.FINISHED:
+            from remote_host_controller.app.services.job_closure import finish_job
+            if not finish_job(job_dir, state):
+                return
         persist_job_phase(job_dir, state, next_phase)
+        if next_phase == JobPhase.FINISHED:
+            finish_job(job_dir, state)
 
     @staticmethod
     def _atomic_write_json(path: Path, value: dict[str, Any]) -> None:
@@ -880,7 +1015,7 @@ class JobService:
         atomic_write_text(path, content)
 
     def _source_file_hashes(self, capsule_bytes: bytes) -> dict[str, str]:
-        """Content digests of the capsule's source tree, keyed by basename.
+        """Content digests of the capsule's source tree, keyed by relative path.
 
         Used to bind the submitted content to the classification: the gate
         refuses a submission whose source digests differ from what was classified.
@@ -893,7 +1028,7 @@ class JobService:
                 normalized = name.replace("\\", "/")
                 if not normalized.startswith("source/") or normalized.endswith("/"):
                     continue
-                hashes[Path(normalized).name] = hashlib.sha256(archive.read(name)).hexdigest()
+                hashes[normalized.removeprefix("source/")] = hashlib.sha256(archive.read(name)).hexdigest()
         return hashes
 
     def _enforce_admission_gate(
@@ -910,7 +1045,7 @@ class JobService:
 
         source = comparison_manifest.get("source", {}) or {}
         target = comparison_manifest.get("target", {}) or {}
-        direction = f"{source.get('artifactLanguage', '')}-to-{target.get('artifactLanguage', '')}"
+        direction = comparison_manifest.get("conversionDirection") if comparison_manifest.get("kind") == "codeconvert-source-preflight-manifest" else f"{source.get('artifactLanguage', '')}-to-{target.get('artifactLanguage', '')}"
         task = Task(
             task_id=str(classification.get("id") or classification.get("taskId") or case_id),
             direction=direction,
@@ -920,10 +1055,13 @@ class JobService:
         decision = admit_single(
             task, classification, batch_auth, datetime.now(timezone.utc),
             accepted_classifier_sha256=self.accepted_classifier_sha256,
+            expected_contract_hash=getattr(self.dual_run_orchestrator, "_expected_contract_set_hash", None),
         )
         if not isinstance(decision, AllowedTask):
             self._write_log(job_dir, f"admission blocked: {decision.blocking_reason}")
             raise AdmissionBlockedError(decision.blocking_reason, decision.reason, decision.action)
+        self._atomic_write_json(job_dir / "classification.json", classification)
+        self._atomic_write_json(job_dir / "batch-authorization.json", batch_auth)
 
     def _load_json(self, path: Path) -> dict[str, Any]:
         if not path.exists():

@@ -279,6 +279,17 @@ class AgentClient:
         artifact_language: str = "unknown",
         runner_profile: RunnerProfile,
     ) -> dict[str, Any]:
+        from remote_host_controller.app.core.atomic_io import atomic_write_text
+        job_path = Path(job_dir)
+        call_record = {"schemaVersion": "1.0", "kind": "codeconvert-agent-call-record", "jobId": job_id,
+            "caseId": case_id or job_id, "runRole": run_role, "status": "PREPARING", "httpStatus": None,
+            "responseBodyRef": None, "errorType": None, "updatedAt": _utc_now_iso()}
+
+        def record_call(**facts: Any) -> None:
+            call_record.update(facts, updatedAt=_utc_now_iso())
+            atomic_write_text(job_path / "evidence" / (run_role + "-call.json"), json.dumps(call_record, ensure_ascii=False, indent=2))
+
+        record_call()
         agent_url = runner_profile.agent_url
         if not agent_url:
             raise AgentUnavailableError(
@@ -289,7 +300,6 @@ class AgentClient:
         from evaluation_core.baseline_reference_builder import build_baseline_reference
         from evaluation_core.input_profile_builder import compute_input_profile_hash
 
-        job_path = Path(job_dir)
         from remote_host_controller.app.services.job_staging import (
             role_staging_hash,
             verify_staging_manifest,
@@ -319,7 +329,9 @@ class AgentClient:
 
             raise StagingIntegrityError("role staging hash changed before Agent request")
         payload = {
-            "schemaVersion": "1.1" if input_profile.get("schemaVersion") == "1.1" else "1.0",
+            "schemaVersion": "1.2" if manifest.get("evaluationMode") == "build-only" else (
+                "1.1" if input_profile.get("schemaVersion") == "1.1" else "1.0"
+            ),
             "kind": "codeconvert-agent-run-request",
             "jobId": job_id,
             "caseId": resolved_case_id,
@@ -348,20 +360,32 @@ class AgentClient:
                 code="INVALID_EVIDENCE",
                 retryable=False,
             ) from exc
+        request_path = job_path / "evidence" / (run_role + "-request.json")
+        atomic_write_text(request_path, json.dumps(payload, ensure_ascii=False, indent=2))
+        if json.loads(request_path.read_text(encoding="utf-8")) != payload:
+            raise ValueError("Agent request failed read-back")
         try:
             request_timeout = _agent_request_timeout_seconds(
                 configured_timeout=self._timeout,
                 manifest=payload["manifest"],
                 input_profile=payload["inputProfile"],
             )
+            record_call(status="SENDING")
             resp = httpx.post(
                 f"{agent_url}/run",
                 json=payload,
                 timeout=request_timeout,
             )
+            if isinstance(getattr(resp, "content", None), bytes):
+                (job_path / "evidence" / (run_role + "-response.body")).write_bytes(resp.content)
+            record_call(status="RESPONSE_RECEIVED", httpStatus=resp.status_code,
+                responseBodyRef="evidence/" + run_role + "-response.body" if (job_path / "evidence" / (run_role + "-response.body")).is_file() else None)
             resp.raise_for_status()
             bundle = resp.json()
+            # Persist before validation: rejected evidence is still original evidence.
+            atomic_write_text(job_path / "evidence" / (run_role + "-response.json"), json.dumps(bundle, ensure_ascii=False, indent=2))
         except httpx.HTTPStatusError as exc:
+            record_call(errorType="HTTPStatusError")
             detail = _typed_agent_error(exc.response)
             if detail:
                 raise AgentUnavailableError(
@@ -375,12 +399,14 @@ class AgentClient:
                 retryable=exc.response.status_code >= 500,
             ) from exc
         except httpx.HTTPError as exc:
+            record_call(status="TRANSPORT_ERROR", errorType=type(exc).__name__)
             raise AgentUnavailableError(
                 f"agent /run failed: {exc}",
                 code="AGENT_UNAVAILABLE",
                 retryable=True,
             ) from exc
         except (TypeError, ValueError) as exc:
+            record_call(errorType=type(exc).__name__)
             raise AgentUnavailableError(
                 f"agent /run returned invalid JSON: {exc}",
                 code="INVALID_EVIDENCE",
@@ -510,7 +536,7 @@ def _load_input_profile(job_dir: Path) -> dict[str, Any]:
 def _canonical_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     return {
         name: manifest[name]
-        for name in ("buildCommand", "runCommand", "timeoutSeconds")
+        for name in ("buildCommand", "runCommand", "timeoutSeconds", "evaluationMode")
         if name in manifest
     }
 
@@ -526,7 +552,7 @@ def _agent_request_timeout_seconds(
         or input_profile.get("timeoutSeconds")
         or 20
     )
-    command_phases = 2 if manifest.get("buildCommand") else 1
+    command_phases = 2 if manifest.get("buildCommand") and manifest.get("evaluationMode") != "build-only" else 1
     required_timeout = command_timeout * command_phases + AGENT_REQUEST_GRACE_SECONDS
     return max(float(configured_timeout), required_timeout)
 

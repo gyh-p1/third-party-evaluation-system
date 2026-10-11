@@ -103,13 +103,13 @@ def _assess_obligation(
     comparison: dict[str, Any],
 ) -> dict[str, Any]:
     refs = ["source/execution", "target/execution"]
-    if source["build"]["status"] != "completed" or source["build"]["exitCode"] != 0:
+    if source["build"]["status"] != "completed" or type(source["build"]["exitCode"]) is not int or source["build"]["exitCode"] != 0:
         return _result(obligation, "INCONCLUSIVE", "source-baseline-mismatch", ["source/build"])
-    if target["build"]["status"] != "completed" or target["build"]["exitCode"] != 0:
+    if target["build"]["status"] != "completed" or type(target["build"]["exitCode"]) is not int or target["build"]["exitCode"] != 0:
         return _result(obligation, "INCONCLUSIVE", "evidence-missing", ["target/build"])
-    if source["execution"]["status"] != "completed":
+    if source["execution"]["status"] != "completed" or source["execution"].get("timedOut") or type(source["execution"].get("exitCode")) is not int:
         return _result(obligation, "INCONCLUSIVE", "source-baseline-mismatch", refs)
-    if target["execution"]["status"] != "completed":
+    if target["execution"]["status"] != "completed" or target["execution"].get("timedOut") or type(target["execution"].get("exitCode")) is not int:
         return _result(obligation, "INCONCLUSIVE", "evidence-missing", refs)
 
     output = comparison["dimensions"]["output"]
@@ -118,7 +118,7 @@ def _assess_obligation(
         refs.append(f"{role}/observations/output")
         coverage = bundle["coverage"]["dimensions"]["output"]
         output_error = any(
-            item["dimension"] == "output" and item["severity"] == "error"
+            item["dimension"] in (None, "output") and item["severity"] == "error"
             for item in bundle["collectorDiagnostics"]
         )
         if observed["status"] != "observed" or coverage != "observed" or observed["limitations"] or output_error:
@@ -136,7 +136,7 @@ def _assess_obligation(
         target_value = _read_assertion(target, assertion)
         if target_value is _MISSING:
             stream = target["execution"].get(channel, {})
-            if isinstance(stream, dict) and stream.get("truncated"):
+            if isinstance(stream, dict) and (stream.get("truncated") or stream.get("structuredValue") is None):
                 return _result(obligation, "INCONCLUSIVE", "evidence-missing", refs)
             return _result(obligation, "FAIL", "target-mismatch", refs)
         if not _json_equal(target_value, assertion["expected"]):
@@ -144,7 +144,8 @@ def _assess_obligation(
 
     if output["status"] == "mismatched":
         return _result(obligation, "FAIL", "comparison-mismatch", refs)
-    if output["status"] not in ("matched", "semantic-match"):
+    exit_only = all(assertion["channel"] == "exitCode" for assertion in obligation["assertions"])
+    if output["status"] not in ("matched", "semantic-match") and not (exit_only and output["status"] == "inconclusive"):
         return _result(obligation, "INCONCLUSIVE", "dimension-unobserved", refs)
 
     # The current release has no event-level oracle for these dimensions. A

@@ -5,6 +5,24 @@ from typing import Any
 from evaluation_core.contract_manifest import compute_contract_set_hash
 from remote_host_controller.app.models.runner import RunnerProfile
 from remote_host_controller.app.services.vm_provider import VmOperationError
+from remote_host_controller.app.models.lifecycle import EnvironmentOutcome
+
+
+class FakeManagedLifecycle:
+    """Mock VM acquisition/cleanup for API tests; never starts a VM or sample."""
+    def __init__(self):
+        self.acquired = []
+        self.cleaned = []
+        self.fail_cleanup = set()
+
+    def acquire(self, profile, *, job_id, run_role):
+        self.acquired.append((job_id, run_role))
+
+    def cleanup(self, profile, *, job_id, run_role):
+        self.cleaned.append((job_id, run_role))
+        failed = run_role in self.fail_cleanup
+        return EnvironmentOutcome(status="FAILED" if failed else "READY", attempts=1, contaminated=failed,
+            runner_state_after="QUARANTINED" if failed else "READY", reason="mock cleanup failure" if failed else None)
 
 
 class FakeVmProvider:

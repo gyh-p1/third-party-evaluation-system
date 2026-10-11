@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import base64
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +26,7 @@ class FakeAgentClient:
             "arch": "x64",
             "languages": ["python", "cpp", "c", "go", "powershell", "dotnet"],
             "supportedEvidenceDimensions": ["output", "filesystem", "processes"],
+            "supportedEvaluationModes": ["build-and-run", "build-only"],
         }
         self.capabilities_by_url = capabilities_by_url or {}
         self._source_response = source_response or _make_default_run_response("source")
@@ -56,23 +58,42 @@ class FakeAgentClient:
             "run_role": run_role,
             "manifest": manifest,
         })
+        # Records from this mock are test data, never real platform evidence.
+        job_path = Path(job_dir)
+        profile_path = job_path / "input_profile.json"
+        if profile_path.is_file():
+            profile = json.loads(profile_path.read_text(encoding="utf-8"))
+            from evaluation_core.evaluation_contracts import CONTRACTS_DIR
+            request = json.loads((CONTRACTS_DIR / "fixtures/minimal-agent-run-request.json").read_text(encoding="utf-8"))
+            request.update(jobId=job_id, caseId=case_id or job_id, runRole=run_role, manifest=manifest, inputProfile=profile)
+            request["schemaVersion"] = "1.2" if manifest.get("evaluationMode") == "build-only" else "1.1" if profile["schemaVersion"] == "1.1" else "1.0"
+            root = job_path / "workdir" / run_role
+            request["files"] = [{"path": path.relative_to(root).as_posix(), "contentBase64": base64.b64encode(path.read_bytes()).decode("ascii")}
+                                for path in sorted(root.rglob("*")) if path.is_file()]
+            evidence_dir = job_path / "evidence"
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            (evidence_dir / (run_role + "-request.json")).write_text(json.dumps(request), encoding="utf-8")
         if self.on_run:
             self.on_run(run_role)
         if run_role == "source":
             response = dict(self._source_response)
         else:
             response = dict(self._target_response)
-        if response.get("kind") == "codeconvert-evidence-bundle":
-            return response
-        return _make_bundle(
-            response,
-            job_id=job_id,
-            case_id=case_id or job_id,
-            run_role=run_role,
-            job_dir=Path(job_dir),
-            artifact_language=artifact_language,
-            runner_profile=runner_profile,
+        result = response if response.get("kind") == "codeconvert-evidence-bundle" else _make_bundle(
+            response, job_id=job_id, case_id=case_id or job_id, run_role=run_role,
+            job_dir=Path(job_dir), artifact_language=artifact_language, runner_profile=runner_profile,
         )
+        if profile_path.is_file():
+            request["baselineReference"] = result["baselineReference"]
+            request["runtime"] = {"os": runner_profile.os, "arch": runner_profile.arch,
+                                  "snapshot": runner_profile.snapshot or "unmanaged", "selectedRunner": runner_profile.id}
+            (job_path / "evidence" / (run_role + "-request.json")).write_text(json.dumps(request), encoding="utf-8")
+            (job_path / "evidence" / (run_role + "-response.body")).write_bytes(json.dumps(result).encode("utf-8"))
+            call_record = {"schemaVersion": "1.0", "kind": "codeconvert-agent-call-record", "jobId": job_id,
+                "caseId": case_id or job_id, "runRole": run_role, "status": "RESPONSE_RECEIVED", "httpStatus": 200,
+                "responseBodyRef": "evidence/" + run_role + "-response.body", "errorType": None, "updatedAt": result["createdAt"]}
+            (job_path / "evidence" / (run_role + "-call.json")).write_text(json.dumps(call_record), encoding="utf-8")
+        return result
 
 
 def _make_default_run_response(run_role: str) -> dict[str, Any]:

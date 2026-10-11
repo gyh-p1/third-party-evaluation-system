@@ -73,7 +73,14 @@ def persist_job_phase(
         current = JobPhase(str(current_value))
     except ValueError as exc:
         raise InvalidJobTransition(JobPhase.QUEUED, next_phase) from exc
-    assert_transition(current, next_phase)
+    build_only_transition = state.get("evaluation_mode") == "build-only" and (
+        current, next_phase
+    ) in {
+        (JobPhase.BUILDING_SOURCE, JobPhase.COLLECTING_SOURCE),
+        (JobPhase.BUILDING_TARGET, JobPhase.COLLECTING_TARGET),
+    }
+    if not build_only_transition:
+        assert_transition(current, next_phase)
 
     timestamp = now()
     state["jobPhase"] = next_phase.value

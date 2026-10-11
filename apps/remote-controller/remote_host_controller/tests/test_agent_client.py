@@ -153,16 +153,19 @@ def test_agent_client_missing_url_raises():
         runner.run(job_id="test", job_dir="/tmp", manifest={}, run_role="source", runner_profile=profile)
 
 
-def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("build_only", [False, True])
+def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch, build_only):
     workdir = tmp_path / "workdir"
     (workdir / "source").mkdir(parents=True)
     (workdir / "target").mkdir(parents=True)
     (workdir / "source" / "main.cpp").write_text("source-code", encoding="utf-8")
     (workdir / "target" / "main.py").write_text("target-code", encoding="utf-8")
-    _write_input_profile(tmp_path / "input_profile.json")
+    _write_input_profile(tmp_path / "input_profile.json", observationPolicy={"dimensions": [] if build_only else ["output"]})
     captured = {}
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
@@ -179,7 +182,7 @@ def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch):
         job_id="j1",
         case_id="case-1",
         job_dir=str(tmp_path),
-        manifest={"runCommand": ["main.exe"]},
+        manifest={"evaluationMode": "build-only", "buildCommand": ["safe-compiler", "main.cpp"]} if build_only else {"runCommand": ["main.exe"]},
         run_role="source",
         artifact_language="cpp",
         runner_profile=_make_profile(),
@@ -195,7 +198,11 @@ def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch):
         "path": "main.cpp",
         "contentBase64": base64.b64encode(b"source-code").decode("ascii"),
     }]
-    assert captured["payload"]["inputProfile"]["observationPolicy"]["dimensions"] == ["output"]
+    assert captured["payload"]["inputProfile"]["observationPolicy"]["dimensions"] == ([] if build_only else ["output"])
+    assert captured["payload"]["schemaVersion"] == ("1.2" if build_only else "1.0")
+    if build_only:
+        assert captured["payload"]["manifest"]["evaluationMode"] == "build-only"
+        assert "runCommand" not in captured["payload"]["manifest"]
     assert captured["payload"]["caseId"] == "case-1"
     assert captured["payload"]["baselineReference"]["artifactLanguage"] == "cpp"
     assert captured["payload"]["runtime"]["os"] == "windows"
@@ -228,6 +235,8 @@ def test_agent_client_uses_request_11_for_functional_profile(tmp_path, monkeypat
     captured = {}
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
@@ -258,6 +267,8 @@ def test_agent_client_transport_timeout_covers_build_run_and_response_grace(
     captured = {}
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
@@ -293,6 +304,8 @@ def test_agent_client_rejects_mismatched_evidence_identity(tmp_path, monkeypatch
     _write_input_profile(tmp_path / "input_profile.json")
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
@@ -328,6 +341,8 @@ def test_agent_client_classifies_invalid_json_as_agent_unavailable(tmp_path, mon
     _write_input_profile(tmp_path / "input_profile.json")
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
@@ -410,6 +425,8 @@ def test_agent_client_uploads_verified_shared_fixture(tmp_path, monkeypatch):
     captured = {}
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 

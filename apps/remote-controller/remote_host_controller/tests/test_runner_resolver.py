@@ -41,6 +41,14 @@ def _ready(_runner_id):
     return {"state": "READY", "contaminated": False}
 
 
+def test_source_preflight_does_not_require_any_target_runner():
+    requirements = build_role_requirements({"kind": "codeconvert-source-preflight-manifest",
+        "source": {"os": "linux", "arch": "x64", "artifactLanguage": "cpp"}}, {"observationPolicy": {"dimensions": []}})
+    assignments = resolve_runner_assignments(requirements, [_profile("source-only", "linux", ["cpp"])], _ready)
+    assert assignments.source.id == "source-only" and assignments.target is None
+    assert assignments.strategy == "source-only"
+
+
 def test_resolves_distinct_source_and_target_runners():
     assignments = resolve_runner_assignments(
         _requirements(),

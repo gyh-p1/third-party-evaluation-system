@@ -2,7 +2,11 @@
 
 This directory is the source of truth for public evaluation fields shared by the VM Agent, Remote Controller, Evaluation Core, Translator, reports, and Cline workflows.
 
+当前平台契约：SourcePreflightManifest/Report、JobClosure、JobAnnotation、AgentCallRecord 五个独立 1.0 kind 已在实际 Python loader/全契约 hash 注册；前三项进入具名 contract manifest，全部 schema 与新增产品模块进入 release-files。source-only 是独立报告 kind，不复用双侧报告或伪 target；原件导出、收尾、submissionId、追加归因、显式 noise-tolerant-v2 与产品启动身份的消费者/边界见 [平台修订工作包](../../docs/platform-revision.md)。契约测试已随产品回归通过，精确环境和剩余验收见[回归记录](../../docs/platform-regression-2026-10-11.md)。完整 hash 已因新增契约改变，参与三端须同包升级；既有已发布 schema 不改写，旧消费者须拒绝未知 kind/version。
+
 ## Rules
+
+当前完整契约集合为 `sha256:8090cfcc71697e552c93d4531fdce9dc17b92be41cb306fcbe081a4af3ec4aac`，Linux/macOS 安装器 pin 已同步；精确发布 Python 3.12.10 完整回归通过，见[收口审查](../../docs/platform-release-review-2026-10-11.md)。历史 hash 不回写为新版本。
 
 - Public HTTP JSON, persisted JSON artifacts, and MCP results use canonical `camelCase`.
 - JSON Schemas and canonical fixtures define the wire contract. Language-specific models consume this contract; they do not redefine it.
@@ -15,10 +19,13 @@ This directory is the source of truth for public evaluation fields shared by the
 
 ## EvaluationReport Versions
 
+- 当前观测质量规则保留现有字段、枚举及 Schema 文件，修正比较/统计实现的证据缺口处理和 Markdown 说明；旧报告不重评。`sufficientDimensions` 仅计适用、已观察、得到确定比较的维度，不证明冻结路径覆盖或程序输出来源；本地回归通过，详见[观测质量交接](../../docs/observation-quality.md)及回归记录。
+
+- build-only 扩展使用 **AgentRunRequest 1.2 / EvaluationReport 3.2**。新增独立 schema，已发布 1.0/1.1 请求与 3.0/3.1 报告文件保持原字节；普通 job 的版本选择不变。1.2 的仅编译请求接受 InputProfile **1.0**，禁止 functionalProfile、运行输入与行为观察；1.1 强制 functionalProfile，与仅编译相冲突，因此明确拒绝，不自动降级。3.2 独立报告 buildAssessment，runVerdict=not-evaluated，codeVerdict/behaviorVerdict=inconclusive。正式 manifest 的最新版本登记改为 1.2/3.2，完整契约哈希随新增 schema 改变，Controller/Agent 必须一起升级。见[机制与验收](../../docs/build-only.md)。本剥离仓库无 TypeScript 消费者，故本轮只更新实际 Python 消费者；外部消费者须支持新版本后才接入 build-only。
 - EvaluationReport 3.0 remains the immutable default report contract. EvaluationReport 3.1 preserves its verdict structure and adds an optional `functional-assessment` artifact kind only for InputProfile 1.1 jobs.
 - EvaluationReport 3.0 has no top-level `selectedRunner`, `environment`, `sourceBundleRef`, or `targetBundleRef`. Each role owns its runner, execution, lifecycle, and failure facts.
 - `selectedRunner` remains canonical inside AgentRunRequest and EvidenceBundle runtime objects. Its removal is limited to the EvaluationReport 3.0 top level.
-- Contract loaders accept EvaluationReport 3.0 and 3.1, and reject legacy 2.0. Product code does not normalize or migrate EvaluationReport 2.0.
+- Contract loaders accept EvaluationReport 3.0, 3.1 and build-only 3.2, and reject legacy 2.0. SourcePreflightReport 1.0 is a separate kind. Product code does not normalize or migrate EvaluationReport 2.0.
 - `comparisonRef` 是 Controller 证据空间中的 ComparisonResult identity，可以是 URI、绝对 identity 或其他非空不透明引用；它不是本地文件路径，任何消费者都不得直接将其映射为文件系统路径。Translator adapter 使用仅由本地 `resultPath` 派生的固定受控 sidecar 路径保存已获取的 ComparisonResult，lifecycle `comparisonPath` 表示该本地路径。
 
 ## Ownership

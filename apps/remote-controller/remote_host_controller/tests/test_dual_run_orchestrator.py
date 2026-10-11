@@ -12,6 +12,14 @@ from remote_host_controller.tests.fake_agent_client import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_delivery_boundary_for_orchestrator_unit_tests(monkeypatch):
+    # These fixtures exercise role sequencing, not admitted capsule staging.
+    # Full closure is exercised through JobService/API tests, without this mock.
+    monkeypatch.setattr("remote_host_controller.app.services.job_closure.finish_job", lambda job_dir, state: True)
+    monkeypatch.setattr("remote_host_controller.app.services.job_closure.close_job", lambda job_dir, state: {"complete": True})
+
+
 def _make_profile() -> RunnerProfile:
     return RunnerProfile(
         id="test-runner", backend="mock", os="windows", arch="x64",
@@ -62,6 +70,84 @@ def _make_fake_vm_lifecycle():
 
 
 # ── Phase transitions ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("source_exit,target_exit", [(0, 0), (1, 0), (0, 1), (None, 0)])
+@pytest.mark.parametrize("cleanup_failure", [None, "source", "target"])
+@pytest.mark.parametrize("dual_runner", [False, True])
+def test_build_only_collects_both_builds_without_comparison(tmp_path, source_exit, target_exit, cleanup_failure, dual_runner):
+    from remote_host_controller.app.services.dual_run_orchestrator import DualRunOrchestrator
+
+    responses = []
+    for role, exit_code in (("source", source_exit), ("target", target_exit)):
+        response = _make_default_run_response(role)
+        response["build"].update(status="completed" if exit_code == 0 else "failed", exitCode=exit_code)
+        response["execution"].update(status="unavailable" if exit_code == 0 else "blocked", exitCode=None, stdout="", durationMs=0)
+        response["observations"] = {
+            name: {"status": "not-applicable", "events": [], "limitations": []}
+            for name in ("output", "filesystem", "processes", "registry", "network")
+        }
+        response["collectorDiagnostics"] = [{
+            "code": "BUILD_ONLY_EXECUTION_SKIPPED", "severity": "info",
+            "dimension": None, "message": "sample execution skipped",
+        }]
+        responses.append(response)
+    agent = FakeAgentClient(source_response=responses[0], target_response=responses[1])
+    lifecycle = _make_fake_vm_lifecycle()
+    clean_role = lifecycle.cleanup
+
+    def cleanup(profile, job_id="", run_role=""):
+        outcome = clean_role(profile, job_id=job_id, run_role=run_role)
+        if run_role == cleanup_failure:
+            return EnvironmentOutcome(
+                status="FAILED", attempts=1, contaminated=True, runner_state_after="QUARANTINED",
+                failure_type="SNAPSHOT_RESTORE_FAILED", reason="restore failed",
+            )
+        return outcome
+
+    lifecycle.cleanup = cleanup
+    source_profile = _make_profile()
+    target_profile = _make_role_profile("linux-runner", "linux", ["python"]) if dual_runner else source_profile
+    if dual_runner:
+        agent.capabilities_by_url[target_profile.agent_url] = {**agent.capabilities, "os": "linux"}
+
+    def forbidden_comparator(*args, **kwargs):
+        raise AssertionError("build-only must never invoke the comparator")
+
+    profile = {
+        "schemaVersion": "1.0", "kind": "codeconvert-input-profile", "profileId": "build-only",
+        "argv": [], "stdin": None, "environment": {}, "workingDirectory": "workspace",
+        "timeoutSeconds": 20, "fixtures": [], "observationPolicy": {"dimensions": []}, "comparisonPolicy": {},
+    }
+    (tmp_path / "input_profile.json").write_text(json.dumps(profile), encoding="utf-8")
+    manifest = {
+        "caseId": "build-only", "evaluationMode": "build-only",
+        "source": {"artifactLanguage": "cpp", "os": "windows", "arch": "x64", "buildCommand": ["compile-source"]},
+        "target": {"artifactLanguage": "python", "os": target_profile.os, "arch": "x64", "buildCommand": ["compile-target"]},
+    }
+    orchestrator = DualRunOrchestrator(agent_client=agent, vm_lifecycle=lifecycle, comparator=forbidden_comparator)
+    orchestrator.execute(job_id="eval-build-only", job_dir=tmp_path, comparison_manifest=manifest,
+                         state={"case_id": "build-only"}, source_runner_profile=source_profile,
+                         target_runner_profile=target_profile)
+    assert [call["run_role"] for call in agent.run_calls] == (["source"] if cleanup_failure == "source" else ["source", "target"])
+    assert all(call["manifest"]["evaluationMode"] == "build-only" for call in agent.run_calls)
+    assert lifecycle.events == (["acquire", "cleanup"] if cleanup_failure == "source" else ["acquire", "cleanup", "acquire", "cleanup"])
+    report = json.loads((tmp_path / "evaluation_report.json").read_text(encoding="utf-8"))
+    assert report["evaluationMode"] == "build-only"
+    assert report["buildAssessment"] == {
+        "source": "passed" if source_exit == 0 else "inconclusive" if source_exit is None else "failed",
+        "target": "inconclusive" if cleanup_failure == "source" else "passed" if target_exit == 0 else "failed",
+    }
+    assert report["comparisonRef"] is None
+    assert report["outcome"]["behaviorVerdict"] == "inconclusive"
+    assert report["outcome"]["codeVerdict"] == "inconclusive"
+    assert all(not run["execution"]["performed"] for run in report["runs"].values())
+    assert report["outcome"]["environmentStatus"] == ("contaminated" if cleanup_failure else "clean")
+    if cleanup_failure:
+        assert report["runs"][cleanup_failure]["lifecycle"]["runnerStateAfter"] == "QUARANTINED"
+    assert not (tmp_path / "comparison" / "result.json").exists()
+    assert not (tmp_path / "functional_assessment.json").exists()
+    assert "functionality is UNVERIFIED" in (tmp_path / "evaluation_report.md").read_text(encoding="utf-8")
 
 
 def test_dual_runner_executes_and_cleans_roles_sequentially(tmp_path):
@@ -344,7 +430,7 @@ def test_source_to_target_restore_failure_stops_target_and_quarantines(tmp_path)
 def test_agent_exception_after_acquire_still_attempts_cleanup(tmp_path):
     from remote_host_controller.app.services.dual_run_orchestrator import DualRunOrchestrator
 
-    class ExplodingRunner:
+    class ExplodingRunner(FakeAgentClient):
         def run(self, **kwargs):
             raise RuntimeError("agent disconnected")
 
@@ -406,7 +492,7 @@ def test_invalid_agent_evidence_after_acquire_still_attempts_cleanup(tmp_path):
 
     delegate = FakeAgentClient()
 
-    class WrongIdentityAgent:
+    class WrongIdentityAgent(FakeAgentClient):
         def run(self, **kwargs):
             bundle = delegate.run(**kwargs)
             bundle["caseId"] = "wrong-case"

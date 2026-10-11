@@ -30,10 +30,15 @@ def test_health_reports_only_stable_agent_identity_and_real_capabilities(tmp_pat
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {
+    payload = response.json()
+    identity = payload.pop("implementationIdentity")
+    assert identity["available"] is True
+    assert set(identity["components"]) == {"vmAgent", "evaluationCore"}
+    assert payload == {
         "status": "ok",
         "version": "1.0.0",
         "contractSetHash": build_contract_set_manifest()["contractSetHash"],
+        "supportedEvaluationModes": ["build-and-run", "build-only"],
         "os": "linux",
         "arch": "x64",
         "languages": ["python"],
@@ -66,6 +71,21 @@ def test_health_declares_only_configured_languages_with_available_toolchains(tmp
     assert "go" not in body["languages"]
     assert "workspacesDir" not in body
     assert "capabilities" not in body
+
+
+def test_product_file_drift_requires_restart_before_new_run(tmp_path, monkeypatch):
+    from vm_agent.tests.test_agent_run import _canonical_run_payload
+    identity = {"available": True, "components": {"vmAgent": "before", "evaluationCore": "same"}}
+    monkeypatch.setattr("evaluation_core.implementation_identity.implementation_identity", lambda *args: {**identity, "components": dict(identity["components"])})
+    client = TestClient(create_app(workspaces_dir=tmp_path, capability_detector=_fixed_detector))
+    identity["components"]["vmAgent"] = "after"
+    health = client.get("/health").json()["implementationIdentity"]
+    assert health["restartRequired"]
+    assert health["components"]["vmAgent"] == "before"
+    response = client.post("/run", json=_canonical_run_payload(job_id="drift", run_role="source"))
+    assert response.status_code == 503
+    assert response.json()["detail"]["error"] == "AGENT_IMPLEMENTATION_CHANGED_RESTART_REQUIRED"
+    assert not (tmp_path / "drift").exists()
 
 
 def test_linux_powershell_requires_pwsh():

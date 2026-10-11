@@ -77,6 +77,22 @@ def test_active_execution_phase_can_transition_to_cleanup_after_failure(tmp_path
     assert state["jobPhase"] == "FINISHED"
 
 
+@pytest.mark.parametrize("role", ["SOURCE", "TARGET"])
+@pytest.mark.parametrize("mode", ["build-only", "build-and-run", None])
+def test_only_build_only_can_collect_directly_after_build(tmp_path, role, mode):
+    from remote_host_controller.app.services.job_state import InvalidJobTransition, persist_job_phase
+
+    state = {"jobPhase": "BUILDING_" + role, "evaluation_mode": mode}
+    next_phase = JobPhase("COLLECTING_" + role)
+    if mode == "build-only":
+        persist_job_phase(tmp_path, state, next_phase)
+        assert state["jobPhase"] == next_phase.value
+    else:
+        with pytest.raises(InvalidJobTransition):
+            persist_job_phase(tmp_path, state, next_phase)
+        assert not (tmp_path / "lifecycle.jsonl").exists()
+
+
 def test_finished_phase_is_terminal(tmp_path):
     from remote_host_controller.app.services.job_state import (
         InvalidJobTransition,

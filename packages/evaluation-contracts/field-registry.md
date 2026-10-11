@@ -2,6 +2,26 @@
 
 Canonical names apply to HTTP JSON, persisted JSON artifacts, MCP responses, and report data. Python internal identifiers may use `snake_case`, but public serialization must use the names below.
 
+## Current platform additions (2026-10-11)
+
+These independent kinds do not widen previously published schemas. Actual consumers are in [the work package](../../docs/platform-revision.md); executed tests, environment and remaining acceptance are in [the regression record](../../docs/platform-regression-2026-10-11.md). `status` is scoped to its containing artifact; it is not an alias for a verdict.
+
+| Field / kind | Owner / consumer | Meaning and constraints |
+|---|---|---|
+| `conversionDirection` / SourcePreflightManifest 1.0 | Case author / admission gate | Source plus intended target language; source-only has no target tree or runner |
+| `sourceRuntime`, `executionAssessment`, `baselineAssessment`, `evidenceBundleRef`, `cleanup` / SourcePreflightReport 1.0 | Evaluation Core / Controller and external preflight consumer | Single-role runtime; execution completed/inconclusive/not-requested; critical frozen supported assertions PASS/UNVERIFIED/NOT_APPLICABLE; source bundle ref or null; actual cleanup/not-started/unknown, independent from build |
+| `complete`, `cleanupConfirmed`, `cleanupRecords`, `issues`, `artifactDigests`, `roles`, `oracleStatus`, `programOutputProvenance`, `checkedAt` / JobClosure 1.0 | Controller closure / FINISHED gate and API | Stage-applicable evidence read-back, exact SHA digests and cleanup outcomes; roles contain build/execution/frozenSourceObligations; oracle and output provenance independent; provenance remains UNVERIFIED. Completeness does not imply functional PASS |
+| `status`, `httpStatus`, `responseBodyRef`, `errorType`, `updatedAt` / AgentCallRecord 1.0 | AgentClient / closure | Actual PREPARING/SENDING/RESPONSE_RECEIVED/TRANSPORT_ERROR boundary; HTTP status and exact raw-body path when received; error type without secret exception payload |
+| `annotationId`, `author`, `reason`, `note`, `supersedes`, `originalVerdictUnchanged`, `createdAt` / JobAnnotation 1.0 | Controller append-only API / reviewers | Bounded annotation, same-job supersedes chain; originalVerdictUnchanged=true; author is declared, not authenticated signature |
+| `submissionId`, `submissionIdentity` / submission form and request snapshot | Controller / manual retry and recovery | Optional bounded key bound to capsule bytes, classification/authorization hashes and case/runtime/kind; reuse returns original job and never replays changed inputs |
+| `jobKind`, `sourceOs`, `sourceLang`, `closureBlocked` / job-state HTTP | Controller / caller | Comparison or source-preflight; source runtime metadata for source-only; closureBlocked prevents treating INFRA_ERROR as finished |
+| `implementationIdentity`, `components`, `available`, `restartRequired` / health; `controllerIdentity` / request | Controller and Agent / preflight, API consumer | Startup fingerprints of actual product .py files, with evaluationCore; current-file drift requires restart; not dependency/toolchain/loaded-memory/isolation proof |
+| `supportedJobKinds` / Controller health | Controller / callers | Comparison and source-preflight; actual availability still requires matching contract set, managed runners and applicable safety readiness |
+| `jobCreated`, `retryAfterSeconds`, `action` / busy detail | Controller / submitters | jobCreated=false, unknown ETA=null; no automatic queue or retry guarantee |
+| `comparisonOptions`, `workspace_path_pairs` / request and comparison config reason | Controller / comparator | Existing snake_case configuration keys retained as exact nested configuration snapshot; v2 explicit paired absolute directory prefixes only, never broad path or timing erasure |
+
+## Existing canonical fields
+
 | canonicalName | jsonType | allowedValues | nullable | owner | meaning | introducedIn | legacyAliases |
 |---|---|---|---:|---|---|---|---|
 | `schemaVersion` | string | semantic version | no | Contract | Contract version of the containing artifact | 1.0 | numeric `schemaVersion` |
@@ -10,6 +30,9 @@ Canonical names apply to HTTP JSON, persisted JSON artifacts, MCP responses, and
 | `caseId` | string | non-empty | no | Evaluator | Stable case identity | 1.0 | `case_id` |
 | `runRole` | string | `source`, `target` | no | Controller | Identifies which artifact role an Agent request or evidence bundle represents | 1.0 | `run_role` |
 | `manifest` | object | AgentRunRequest manifest | no | Controller | Role-specific build/run commands sent to the Agent | 1.0 | snake_case command members |
+| `evaluationMode` | string | `build-only` in AgentRunRequest 1.2 / EvaluationReport 3.2; `build-and-run` or `build-only` in comparison/source-preflight manifest and SourcePreflightReport | no when present | Controller / Case author | Source-preflight requires an explicit mode; absence only in comparison manifest retains the old build-and-run path | AgentRunRequest 1.2 / EvaluationReport 3.2 / SourcePreflight 1.0 | - |
+| `buildAssessment` | object or string by kind | EvaluationReport: source/target object; SourcePreflightReport: scalar `passed`, `failed`, `inconclusive` | no | Evaluation Core | Actual build status/integer exit code; timeout/launch failure/missing evidence inconclusive; separate from functionality | EvaluationReport 3.2 / SourcePreflightReport 1.0 | - |
+| `supportedEvaluationModes` | array | `build-and-run`, `build-only` | no | Controller / Agent | Modes advertised by health; availability still requires matching contract hashes, runner readiness and isolation | build-only extension | - |
 | `files` | array | AgentRunRequest file entries | no | Controller | Selected role files and verified fixtures sent to the Agent | 1.0 | - |
 | `contentBase64` | string | base64 text | no | Controller | Encoded Agent request file content | 1.0 | `content_b64` |
 | `inputProfile` | object | InputProfile | no | Controller | Canonical execution and observation conditions sent to the Agent | 1.0 | `input_profile` |
@@ -29,17 +52,20 @@ Canonical names apply to HTTP JSON, persisted JSON artifacts, MCP responses, and
 | `runner` | object or null | schema-defined physical runner identity | yes | Controller | Runner selected for one report role; null when no runner was assigned | 3.0 | top-level `selectedRunner` in report 2.0 |
 | `runnerId` | string | configured runner ID | no | Controller | Stable physical runner ID inside a role's runner group | 3.0 | report 2.0 `selectedRunner` |
 | `execution` | object | `performed`, `evidenceBundleRef` | no | Controller | Whether the role reached Agent `/run` and where its canonical evidence was persisted | 3.0 | report 2.0 bundle reference fields |
+| `runs.*.execution.performed` (3.2) | boolean | false | no | Controller | Sample execution was not requested; calling Agent /run for compilation alone does not set this true; evidenceBundleRef still references compiler evidence | EvaluationReport 3.2 | - |
 | `lifecycle` | object | preflight, cleanup, contamination, environment result | no | Controller | Role-specific environment lifecycle facts | 3.0 | report 2.0 `environment` |
 | `outcome` | object | verdicts, coverage, environment summary, failure, reason | no | Controller | Canonical job-level conclusions projected from role facts and comparison evidence | 3.0 | report 2.0 top-level verdict fields |
 | `isolation` | object or null | schema-defined isolation attestation | yes | Controller / Evaluation Core | Optional network-isolation attestation (C7): declared egress policy plus `verifiedBy` runtime-checkable evidence, the `permitted` gate decision, and declaration-vs-observation `alarms`; absent for jobs without an egress permit | 3.0 / 3.1 | - |
 | `comparisonRef` | string or null | non-empty Controller evidence identity when present; may be a URI, absolute identity, or opaque reference | yes | Controller | Identifies the canonical ComparisonResult in Controller evidence space; consumers must not interpret it as a local filesystem path | EvaluationReport 2.0 / 3.0 | - |
 | `executionStatus` | string | `executionStatus` enum | no | Agent | Whether process execution produced complete evidence | 1.0 | step `success` |
-| `runVerdict` | string | `runnable`, `partial-runnable`, `not-runnable`, `blocked` | no | Evaluator | Target executability conclusion | 2.0 | - |
+| `runVerdict` | string | `runnable`, `partial-runnable`, `not-runnable`, `blocked`; 3.2: `not-evaluated` | no | Evaluator | Target executability conclusion; build-only 3.2 explicitly makes no execution claim | 2.0 / 3.2 | - |
 | `codeVerdict` | string | `codeVerdict` enum | no | Evaluator | Final code conclusion from all evidence layers | 2.0 | `finalVerdict`, `finalStatus` |
 | `behaviorVerdict` | string | `behaviorVerdict` enum | no | Comparator | Source/target behavior consistency conclusion | 1.0 | `behaviorComparison.status` |
 | `environmentStatus` | string | `environmentStatus` enum | no | Controller | Environment cleanliness and availability conclusion | 2.0 | derived environment state |
 | `runnerStateAfter` | string | `runnerStateAfter` enum | no | Controller | Managed runner state after cleanup | 2.0 | `runner_state_after` |
-| `evidenceCoverage` | object | schema-defined coverage | no | Comparator | Applicable, observed, matched, and unresolved evidence counts | 1.0 | - |
+| `evidenceCoverage` | object | schema-defined coverage | no | Report builder | Applicable, observed, matched, and unresolved comparison counts; not proof of frozen path coverage, output provenance or isolation | EvaluationReport | - |
+| `evidenceCoverage.sufficientDimensions` | integer | 0–5; optional field | no | Report builder | Legacy name for applicable AND observed dimensions with matched/mismatched/semantic-match status; comparison conclusiveness only | EvaluationReport 3.0 / 3.1 / 3.2 | - |
+| `evidenceCoverage.insufficiencyReasons` | array | strings; optional field | no | Report builder | Lists applicable dimensions lacking observed, conclusive comparison evidence; does not replace raw observations or frozen obligations | EvaluationReport 3.0 / 3.1 / 3.2 | - |
 | `failure` | object or null | schema-defined failure | yes | Owning component | Typed failure without overriding independent conclusions | 1.0 | `failure_type`, `result.reason` |
 | `verdictReason` | string | non-empty | no | Evaluator or Comparator | Human-readable reason for the adjacent verdict | 1.0 | root `reason` |
 | `artifactHash` | string | `sha256:<hex>` | no | Contract | Role-neutral hash of source or target artifact | 1.0 | `sourceHash` |

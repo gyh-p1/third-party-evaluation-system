@@ -12,6 +12,32 @@ _DIMENSION_LABELS = {
 }
 
 
+def mark_build_only_report(
+    report: dict[str, Any],
+    source_bundle: dict[str, Any] | None,
+    target_bundle: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Keep build evidence separate from unperformed sample execution."""
+    def verdict(bundle: dict[str, Any] | None) -> str:
+        from evaluation_core.source_preflight import assess_build
+        return assess_build(bundle)
+
+    report["schemaVersion"] = "3.2"
+    report["evaluationMode"] = "build-only"
+    report["buildAssessment"] = {
+        "source": verdict(source_bundle), "target": verdict(target_bundle),
+    }
+    report["comparisonRef"] = None
+    for role in ("source", "target"):
+        report["runs"][role]["execution"]["performed"] = False
+    report["outcome"].update({
+        "runVerdict": "not-evaluated", "codeVerdict": "inconclusive",
+        "behaviorVerdict": "inconclusive",
+        "evidenceCoverage": summarize_evidence_coverage({}),
+    })
+    return report
+
+
 def summarize_evidence_coverage(dimensions: dict[str, Any]) -> dict[str, Any]:
     applicable = sum(1 for item in dimensions.values() if item.get("applicable"))
     observed = sum(
@@ -19,41 +45,56 @@ def summarize_evidence_coverage(dimensions: dict[str, Any]) -> dict[str, Any]:
         for item in dimensions.values()
         if item.get("applicable") and item.get("observed")
     )
-    # A dimension is "sufficient" only when it reached a definite comparison
-    # (matched / mismatched / semantic-match). Observed-but-empty or otherwise
-    # inconclusive dimensions are counted here so a caller can tell "verified"
-    # apart from "nothing was actually compared" without re-reading raw bytes.
+    # This legacy field counts observed, conclusive comparisons only. It does
+    # not certify input delivery, frozen path coverage, or output provenance.
     conclusive = ("matched", "mismatched", "semantic-match")
     sufficient = sum(
         1
         for item in dimensions.values()
-        if item.get("applicable") and item.get("status") in conclusive
+        if item.get("applicable") and item.get("observed") and item.get("status") in conclusive
     )
     insufficiency_reasons = [
         f"{name}: {item.get('status') or 'unknown'} — insufficient to decide this dimension"
         for name, item in dimensions.items()
-        if item.get("applicable") and item.get("status") not in conclusive
+        if item.get("applicable") and (not item.get("observed") or item.get("status") not in conclusive)
     ]
     return {
         "applicableDimensions": applicable,
         "observedDimensions": observed,
         "matchedDimensions": sum(
-            1 for item in dimensions.values() if item.get("status") == "matched"
+            1 for item in dimensions.values()
+            if item.get("applicable") and item.get("observed") and item.get("status") == "matched"
         ),
         "mismatchedDimensions": sum(
             1
             for item in dimensions.values()
-            if item.get("status") in ("mismatched", "partial")
+            if item.get("applicable") and item.get("observed") and item.get("status") in ("mismatched", "partial")
         ),
         "inconclusiveDimensions": sum(
             1
             for item in dimensions.values()
-            if item.get("status") in ("inconclusive", "not-observed")
+            if item.get("applicable") and (not item.get("observed") or item.get("status") in ("inconclusive", "not-observed"))
         ),
         "sufficientDimensions": sufficient,
         "insufficiencyReasons": insufficiency_reasons,
         "coverageRatio": observed / applicable if applicable else 0.0,
     }
+
+
+def _coverage_notes(coverage: dict[str, Any]) -> list[str]:
+    lines = [
+        "",
+        "Coverage and `sufficientDimensions` count comparison evidence only; they do not verify "
+        "input delivery, the frozen execution path, program-versus-driver output provenance, or network isolation.",
+        "Review original observations against the frozen obligations and any applicable oracle.",
+    ]
+    if "sufficientDimensions" in coverage:
+        lines.append(f"Conclusive observed dimensions: {_md(coverage['sufficientDimensions'])}.")
+    lines.append("")
+    for reason in coverage.get("insufficiencyReasons") or []:
+        lines.append(f"- {_md(reason)}")
+    lines.append("")
+    return lines
 
 
 def build_role_run(
@@ -172,7 +213,10 @@ def render_evaluation_report_markdown(
     This renderer is intentionally pure: it does not inspect a workspace or
     infer new verdicts. JSON remains the machine contract and source of truth.
     """
-    if report.get("schemaVersion") in ("3.0", "3.1"):
+    if report.get("kind") == "codeconvert-source-preflight-report":
+        from evaluation_core.source_preflight import render_source_preflight_markdown
+        return render_source_preflight_markdown(report)
+    if report.get("schemaVersion") in ("3.0", "3.1", "3.2"):
         return _render_evaluation_report_3_markdown(report, comparison)
     return _render_evaluation_report_2_markdown(report, comparison)
 
@@ -221,6 +265,7 @@ def _render_evaluation_report_2_markdown(
             inconclusive=coverage.get("inconclusiveDimensions", 0),
             ratio=_format_ratio(coverage.get("coverageRatio")),
         ),
+        *_coverage_notes(coverage),
         "",
         "## Evidence Matrix",
         "",
@@ -272,7 +317,7 @@ def _render_evaluation_report_2_markdown(
                 "",
             ])
     if diff_count == 0:
-        lines.extend(["No observed behavioral differences.", ""])
+        lines.extend(["No differences were recorded in the available comparison evidence.", ""])
 
     lines.extend([
         "## Environment",
@@ -343,6 +388,15 @@ def _render_evaluation_report_3_markdown(
         "",
     ]
 
+    if report.get("evaluationMode") == "build-only":
+        assessment = report.get("buildAssessment") or {}
+        lines.extend([
+            "## Build Only", "",
+            f"- Source build: `{_md(assessment.get('source'))}`",
+            f"- Target build: `{_md(assessment.get('target'))}`",
+            "- Sample execution was not requested; functionality is UNVERIFIED.", "",
+        ])
+
     for role in ("source", "target"):
         role_run = runs.get(role) or {}
         runtime = role_run.get("runtime") or {}
@@ -394,6 +448,7 @@ def _render_evaluation_report_3_markdown(
         ),
     ])
 
+    lines.extend(_coverage_notes(coverage))
     dimensions = (comparison or {}).get("dimensions") or {}
     if dimensions:
         lines.extend([

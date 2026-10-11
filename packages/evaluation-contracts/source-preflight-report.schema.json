@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/source-preflight-report.schema.json",
+  "title": "SourcePreflightReport 1.0",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "jobId", "caseId", "jobStatus", "jobPhase", "evaluationMode", "sourceRuntime", "buildAssessment", "executionAssessment", "baselineAssessment", "evidenceBundleRef", "cleanup", "failure", "createdAt"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"}, "kind": {"const": "codeconvert-source-preflight-report"},
+    "jobId": {"type": "string", "minLength": 1}, "caseId": {"type": "string", "minLength": 1},
+    "jobStatus": {"enum": ["COMPLETED", "INFRA_ERROR"]}, "jobPhase": {"enum": ["FINISHED", "CLEANING"]},
+    "evaluationMode": {"enum": ["build-only", "build-and-run"]},
+    "sourceRuntime": {"type": "object", "additionalProperties": false, "required": ["os", "arch", "artifactLanguage"],
+      "properties": {"os": {"type": "string"}, "arch": {"type": "string"}, "artifactLanguage": {"type": "string"}}},
+    "buildAssessment": {"enum": ["passed", "failed", "inconclusive"]},
+    "executionAssessment": {"enum": ["not-requested", "completed", "inconclusive"]},
+    "baselineAssessment": {"type": "object", "additionalProperties": false, "required": ["status", "reasons"],
+      "properties": {"status": {"enum": ["PASS", "UNVERIFIED", "NOT_APPLICABLE"]}, "reasons": {"type": "array", "items": {"type": "string"}}}},
+    "evidenceBundleRef": {"enum": [null, "evidence/source.json"]},
+    "cleanup": {"type": "object", "additionalProperties": false, "required": ["status", "reason"],
+      "properties": {"status": {"enum": ["not-started", "passed", "failed", "unknown"]}, "reason": {"type": ["string", "null"]}}},
+    "failure": {"type": ["string", "null"]}, "createdAt": {"type": "string", "format": "date-time"}
+  },
+  "allOf": [
+    {"if": {"properties": {"evaluationMode": {"const": "build-only"}}}, "then": {"properties": {
+      "executionAssessment": {"const": "not-requested"}, "baselineAssessment": {"properties": {"status": {"const": "NOT_APPLICABLE"}}}
+    }}},
+    {"if": {"properties": {"baselineAssessment": {"properties": {"status": {"const": "PASS"}}}}}, "then": {"properties": {
+      "buildAssessment": {"const": "passed"}, "executionAssessment": {"const": "completed"}, "evidenceBundleRef": {"const": "evidence/source.json"}, "cleanup": {"properties": {"status": {"const": "passed"}}}
+    }}}
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "schemaVersion": "1.0", "kind": "codeconvert-job-annotation", "jobId": "fixture-job", "annotationId": "00000000000000000000000000000000",
+  "author": "fixture-reviewer", "reason": "fixture clarification", "note": "Fixture data only, not actual evidence.", "supersedes": null,
+  "originalVerdictUnchanged": true, "createdAt": "2026-10-11T00:00:00Z"
+}

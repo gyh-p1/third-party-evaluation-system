@@ -11,6 +11,42 @@ CONTRACTS_DIR = Path(__file__).resolve().parents[3] / "evaluation-contracts"
 NOISE_OPTIONS = ComparisonOptions.from_mapping({"preset": "noise-tolerant-v1"})
 
 
+def test_nested_json_exclusions_do_not_mutate_original_observations():
+    from evaluation_core.evidence_comparator import compare_streams
+    source = {"structuredValue": {"metrics": {"duration_ms": 12}, "ok": True}}
+    target = {"structuredValue": {"metrics": {"duration_ms": 99}, "ok": True}}
+    originals = copy.deepcopy((source, target))
+    diffs = compare_streams(source, target, {"mode": "json-structural", "ignoredJsonPaths": ["metrics.duration_ms"]})
+    assert diffs and all(diff["criticality"] == "minor" for diff in diffs)
+    assert (source, target) == originals
+
+
+def test_json_boolean_and_integer_are_not_structurally_equal():
+    from evaluation_core.evidence_comparator import compare_streams
+    diffs = compare_streams({"structuredValue": {"ok": True}}, {"structuredValue": {"ok": 1}}, {"mode": "json-structural"})
+    assert any(diff["criticality"] == "major" for diff in diffs)
+
+
+def test_explicit_workspace_mapping_preserves_relative_file_identity_and_other_major_differences():
+    from evaluation_core.evidence_comparator import compare_streams
+    options = ComparisonOptions.from_mapping({"preset": "noise-tolerant-v2", "text_tokens": [], "system_noise_patterns": [],
+        "workspace_path_pairs": [["D:\\jobs\\source\\", "E:\\jobs\\target\\"]]})
+    source = {"normalizedText": "D:\\jobs\\source\\main.cs: duration_ms=1"}
+    target = {"normalizedText": "E:\\jobs\\target\\main.cs: duration_ms=1"}
+    assert all(diff["criticality"] == "minor" for diff in compare_streams(source, target, {"mode": "normalized-text"}, options=options))
+    target["normalizedText"] = "E:\\jobs\\target\\other.cs: duration_ms=1"
+    assert any(diff["criticality"] == "major" for diff in compare_streams(source, target, {"mode": "normalized-text"}, options=options))
+    target["normalizedText"] = "E:\\jobs\\target\\main.cs: duration_ms=2"
+    assert any(diff["criticality"] == "major" for diff in compare_streams(source, target, {"mode": "normalized-text"}, options=options))
+
+
+@pytest.mark.parametrize("preset,roots", [("strict", [["D:\\jobs\\source\\", "E:\\jobs\\target\\"]]),
+    ("noise-tolerant-v1", [["D:\\jobs\\source\\", "E:\\jobs\\target\\"]]), ("noise-tolerant-v2", [["D:\\", "E:\\"]])])
+def test_workspace_mapping_requires_new_opt_in_preset_and_specific_prefixes(preset, roots):
+    with pytest.raises(ValueError):
+        ComparisonOptions.from_mapping({"preset": preset, "workspace_path_pairs": roots})
+
+
 def _load_fixture(name: str) -> dict:
     return json.loads((CONTRACTS_DIR / "fixtures" / name).read_text(encoding="utf-8"))
 
@@ -772,7 +808,7 @@ def test_behavioral_distance_observation_dimension_semantic_match():
     from evaluation_core.evidence_comparator import compare_observation_dimension
 
     # When diffs list has only minor criticality items, status should be semantic-match
-    source = {"status": "observed", "events": [{"eventType": "created", "data": {"relativePath": ".DS_Store", "digestAfter": "a"}}]}
+    source = _observation(events=[_side_effect_event("filesystem.created", ".DS_Store")])
     target = {"status": "observed", "events": []}
     dim = compare_observation_dimension("filesystem", source, target, {}, options=NOISE_OPTIONS)
     assert dim["status"] == "semantic-match"
@@ -814,7 +850,7 @@ def test_token_categories_can_be_disabled():
 
 @pytest.mark.parametrize("path", ["tmp/process.lock", ".cache/required.dat", "output/required.txt"])
 def test_non_noise_file_omission_remains_major(path):
-    source = {"status": "observed", "events": [{"eventType": "created", "data": {"relativePath": path}}]}
+    source = _observation(events=[_side_effect_event("filesystem.created", path)])
     target = {"status": "observed", "events": []}
     result = compare_observation_dimension("filesystem", source, target, {}, options=NOISE_OPTIONS)
     assert result["status"] == "mismatched"
@@ -822,7 +858,7 @@ def test_non_noise_file_omission_remains_major(path):
 
 
 def test_explicit_file_include_protects_noise_file():
-    source = {"status": "observed", "events": [{"eventType": "created", "data": {"relativePath": "__pycache__/module.pyc"}}]}
+    source = _observation(events=[_side_effect_event("filesystem.created", "__pycache__/module.pyc")])
     target = {"status": "observed", "events": []}
     result = compare_observation_dimension("filesystem", source, target, {"include": ["__pycache__/**"]}, options=NOISE_OPTIONS)
     assert result["status"] == "mismatched"
@@ -830,7 +866,7 @@ def test_explicit_file_include_protects_noise_file():
 
 def test_minor_tolerance_can_be_disabled_without_erasing_diff():
     options = ComparisonOptions.from_mapping({"preset": "noise-tolerant-v1", "tolerate_minor": False})
-    source = {"status": "observed", "events": [{"eventType": "created", "data": {"relativePath": ".DS_Store"}}]}
+    source = _observation(events=[_side_effect_event("filesystem.created", ".DS_Store")])
     target = {"status": "observed", "events": []}
     result = compare_observation_dimension("filesystem", source, target, {}, options=options)
     assert result["status"] == "mismatched"
@@ -838,10 +874,8 @@ def test_minor_tolerance_can_be_disabled_without_erasing_diff():
 
 
 def test_noise_and_major_diffs_keep_failure_and_evidence():
-    source = {"status": "observed", "events": [
-        {"eventType": "created", "data": {"relativePath": ".DS_Store"}},
-        {"eventType": "created", "data": {"relativePath": "required.txt"}},
-    ]}
+    source = _observation(events=[_side_effect_event("filesystem.created", ".DS_Store"),
+        _side_effect_event("filesystem.created", "required.txt")])
     result = compare_observation_dimension("filesystem", source, {"status": "observed", "events": []}, {}, options=NOISE_OPTIONS)
     assert result["status"] == "mismatched"
     assert {diff["criticality"] for diff in result["diffs"]} == {"major", "minor"}
@@ -880,9 +914,10 @@ def test_noise_preset_cannot_hide_exit_code_or_truncation():
 
 
 def test_noise_file_renamed_from_business_resource_remains_major():
-    source = {"status": "observed", "events": [{"eventType": "renamed", "data": {
-        "relativePath": ".DS_Store", "previousRelativePath": "required.txt",
-    }}]}
+    event = _side_effect_event("filesystem.renamed", ".DS_Store")
+    event["data"]["previousRelativePath"] = "required.txt"
+    event["data"]["digestBefore"] = event["data"]["digestAfter"]
+    source = _observation(events=[event])
     result = compare_observation_dimension("filesystem", source, {"status": "observed", "events": []}, {}, options=NOISE_OPTIONS)
     assert result["status"] == "mismatched"
 
@@ -918,9 +953,9 @@ def test_compare_output_dimension_empty_both_sides_is_inconclusive():
 
 
 def test_compare_output_dimension_identical_substantive_stderr_still_matched():
-    # dataset-2 D2-177 reverse regression: stdout empty on both sides but stderr
-    # is identical and substantive (the program's own `usage:` message). This is
-    # a genuine behavioural match and must stay matched — do not over-correct.
+    # Equal nonempty error output remains comparable. This unit fixture proves
+    # raw equality only; it does not prove D2-177 reached its frozen path or that
+    # a driver delivered the intended argv. Those need independent evidence.
     from evaluation_core.evidence_comparator import compare_output_dimension
 
     stderr = "usage: which [-as] program ...\n"
@@ -948,3 +983,167 @@ def test_compare_bundles_empty_both_sides_is_not_matched():
     assert result["behaviorVerdict"] == "inconclusive"
     assert result["dimensions"]["output"]["status"] == "inconclusive"
     assert validate_evaluation_contract(result) == result
+
+
+@pytest.mark.parametrize("role", ["source", "target"])
+@pytest.mark.parametrize("fault", ["unavailable", "blocked", "launch-failed", "timed-out", "null-exit", "timedOut", "failed-build"])
+def test_populated_streams_cannot_hide_unusable_execution(role, fault):
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    source, target = _make_source_bundle(), _make_target_bundle()
+    broken = source if role == "source" else target
+    if fault == "null-exit":
+        broken["execution"]["exitCode"] = None
+    elif fault == "timedOut":
+        broken["execution"]["timedOut"] = True
+    elif fault == "failed-build":
+        broken["build"].update({"status": "failed", "exitCode": 1})
+    else:
+        broken["execution"]["status"] = fault
+    result = compare_bundles(source, target)
+    assert result["behaviorVerdict"] == "inconclusive"
+    assert validate_evaluation_contract(result) == result
+
+
+@pytest.mark.parametrize("role", ["source", "target"])
+@pytest.mark.parametrize("gap", ["coverage", "limitations", "collector-error", "global-error", "missing-digest"])
+def test_identical_output_requires_complete_capture_evidence(role, gap):
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    source, target = _make_source_bundle(), _make_target_bundle()
+    broken = source if role == "source" else target
+    if gap == "coverage":
+        broken["coverage"]["dimensions"]["output"] = "not-observed"
+    elif gap == "limitations":
+        broken["observations"]["output"]["limitations"] = ["pipes did not reach EOF"]
+    elif gap in ("collector-error", "global-error"):
+        broken["collectorDiagnostics"] = [{
+            "code": "CAPTURE_FAILED", "severity": "error", "message": "capture failed",
+            "dimension": "output" if gap == "collector-error" else None,
+        }]
+    else:
+        broken["execution"]["stdout"]["digest"] = None
+    result = compare_bundles(source, target)
+    assert result["dimensions"]["output"]["status"] == "inconclusive"
+    assert result["behaviorVerdict"] == "inconclusive"
+
+
+def _silent_file_case():
+    source = _make_source_bundle(exit_code=0, stdout_text="", stderr_text="")
+    target = _make_target_bundle(exit_code=0, stdout_text="", stderr_text="")
+    event = _side_effect_event("filesystem.created", "out/result.txt")
+    for bundle in (source, target):
+        bundle["observations"]["filesystem"] = _observation(events=[copy.deepcopy(event)])
+        bundle["coverage"]["dimensions"]["filesystem"] = "observed"
+    policy = {
+        "output": {"stdoutMode": "exact", "stderrMode": "exact"},
+        "filesystem": {"include": ["out/result.txt"], "contentMode": "digest"},
+    }
+    return source, target, policy
+
+
+def test_silent_program_can_match_with_scoped_real_file_content():
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    source, target, policy = _silent_file_case()
+    result = compare_bundles(source, target, policy)
+    assert result["behaviorVerdict"] == "matched"
+    assert result["dimensions"]["output"]["observed"] is True
+    assert "scoped filesystem content evidence" in result["verdictReason"]
+    assert validate_evaluation_contract(result) == result
+
+
+@pytest.mark.parametrize("gap", ["no-events", "excluded", "unscoped", "default-scope", "metadata", "missing-digest", "capture-error", "output-error", "missing-output-digest", "truncated-output", "filesystem-limitation"])
+def test_silent_match_cannot_be_corroborated_by_absent_or_incomplete_file_evidence(gap):
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    source, target, policy = _silent_file_case()
+    if gap == "no-events":
+        for bundle in (source, target):
+            bundle["observations"]["filesystem"]["events"] = []
+    elif gap == "excluded":
+        policy["filesystem"]["exclude"] = ["out/result.txt"]
+    elif gap == "unscoped":
+        policy["filesystem"]["include"] = ["**/*"]
+    elif gap == "default-scope":
+        policy["filesystem"].pop("include")
+    elif gap == "metadata":
+        policy["filesystem"]["contentMode"] = "metadata"
+    elif gap == "missing-digest":
+        for bundle in (source, target):
+            bundle["observations"]["filesystem"]["events"][0]["data"]["digestAfter"] = None
+    elif gap in ("capture-error", "output-error"):
+        target["collectorDiagnostics"] = [{
+            "code": "COLLECTOR_FAILED", "severity": "error", "message": "capture failed",
+            "dimension": "filesystem" if gap == "capture-error" else "output",
+        }]
+    elif gap == "missing-output-digest":
+        target["execution"]["stdout"]["digest"] = None
+    elif gap == "truncated-output":
+        target["execution"]["stdout"]["truncated"] = True
+    else:
+        target["observations"]["filesystem"]["limitations"] = ["snapshot incomplete"]
+    result = compare_bundles(source, target, policy)
+    assert result["behaviorVerdict"] not in ("matched", "semantic_pass")
+    assert result["dimensions"]["output"]["status"] == "inconclusive"
+
+
+def test_silent_file_content_difference_remains_a_mismatch():
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    source, target, policy = _silent_file_case()
+    target["observations"]["filesystem"]["events"][0]["data"]["digestAfter"] = "sha256:" + "b" * 64
+    result = compare_bundles(source, target, policy)
+    assert result["dimensions"]["filesystem"]["status"] == "mismatched"
+    assert result["behaviorVerdict"] == "mismatched"
+
+
+def test_unrelated_collector_warning_does_not_block_observed_output():
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    source, target = _make_source_bundle(), _make_target_bundle()
+    target["collectorDiagnostics"] = [{
+        "code": "CSPROJ_MISSING", "severity": "warning", "dimension": None,
+        "message": "project absent before build", "detail": {"csFiles": ["Program.cs"]},
+    }]
+    assert compare_bundles(source, target)["behaviorVerdict"] == "matched"
+
+
+@pytest.mark.parametrize("status", ["matched", "semantic-match"])
+def test_unobserved_conclusive_label_cannot_produce_pass(status):
+    from evaluation_core.evidence_comparator import derive_behavior_verdict
+
+    verdict, _ = derive_behavior_verdict({
+        "output": {"status": status, "applicable": True, "observed": False, "diffs": []},
+    })
+    assert verdict == "inconclusive"
+
+
+def test_json_policy_cannot_match_non_json_output_as_null_structure():
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    execution = {"exitCode": 0, "stdout": _make_stream("usage: tool"), "stderr": _make_stream("")}
+    result = compare_output_dimension(execution, copy.deepcopy(execution), {"stdoutMode": "json-structural"})
+    assert result["status"] == "inconclusive"
+
+
+def test_json_policy_cannot_match_present_structure_against_absent_structure():
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    source = {"exitCode": 0, "stdout": _make_stream('{"ok":true}'), "stderr": _make_stream("")}
+    target = {"exitCode": 0, "stdout": _make_stream(""), "stderr": _make_stream("")}
+    result = compare_output_dimension(source, target, {"stdoutMode": "json-structural"})
+    assert result["status"] == "inconclusive"
+
+
+def test_process_sampling_limitations_preserve_positive_paired_evidence():
+    source, target = _observation(), _observation()
+    root = _side_effect_event("process.lifecycle", "p0", parent=None, image="driver", command="driver")
+    child = _side_effect_event("process.lifecycle", "p1", parent="p0", image="child", command="child")
+    for observation in (source, target):
+        observation["events"] = [copy.deepcopy(root), copy.deepcopy(child)]
+        observation["limitations"] = ["descendants are sampled; shorter-lived processes may be missed"]
+    result = compare_observation_dimension("processes", source, target, {})
+    assert result["status"] == "matched"
+    target["events"][1]["data"]["exitCode"] = 1
+    assert compare_observation_dimension("processes", source, target, {})["status"] == "mismatched"

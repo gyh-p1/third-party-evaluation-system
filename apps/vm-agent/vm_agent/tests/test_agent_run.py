@@ -124,6 +124,123 @@ def _post_run(client: TestClient, payload: dict):
     return client.post("/run", json=complete)
 
 
+@pytest.mark.parametrize("version", ["1.0"])
+@pytest.mark.parametrize("exit_code,timed_out", [(0, False), (1, False), (None, True)])
+def test_build_only_calls_only_build_command(tmp_path, monkeypatch, version, exit_code, timed_out):
+    payload = _canonical_run_payload(job_id="eval-build-only", run_role="source")
+    payload["schemaVersion"] = "1.2"
+    payload["inputProfile"]["schemaVersion"] = version
+    payload["manifest"] = {"evaluationMode": "build-only", "buildCommand": ["safe-compiler", "hello.py"]}
+    payload["inputProfile"]["observationPolicy"]["dimensions"] = []
+    _refresh_request_hashes(payload)
+    calls = []
+
+    def fake_command(command, **kwargs):
+        calls.append(command)
+        return {"success": exit_code == 0 and not timed_out, "exit_code": exit_code,
+                "timed_out": timed_out, "duration_ms": 12,
+                "stdout": "compiler output", "stderr": "compiler diagnostic"}
+
+    def forbidden_collector(**kwargs):
+        raise AssertionError("build-only must not collect sample behavior")
+
+    monkeypatch.setattr(agent_main, "_run_command", fake_command)
+    monkeypatch.setattr(agent_main, "build_observations", forbidden_collector)
+    monkeypatch.setattr(agent_main, "inspect_build_prerequisites", lambda *args, **kwargs: [])
+    response = _client(tmp_path).post("/run", json=payload)
+    assert response.status_code == 200
+    bundle = validate_evaluation_contract(response.json())
+    assert calls == [["safe-compiler", "hello.py"]]
+    assert bundle["build"]["exitCode"] == exit_code
+    assert bundle["build"]["status"] == ("completed" if exit_code == 0 else "failed")
+    assert bundle["build"]["stdout"]["normalizedText"] == "compiler output"
+    assert bundle["execution"]["exitCode"] is None
+    assert bundle["execution"]["status"] in ("unavailable", "blocked")
+    assert all(item["status"] == "not-applicable" for item in bundle["observations"].values())
+    assert any(item["code"] == "BUILD_ONLY_EXECUTION_SKIPPED" for item in bundle["collectorDiagnostics"])
+
+
+def test_build_only_rejects_profile_11_without_executing_commands(tmp_path, monkeypatch):
+    payload = _canonical_run_payload(job_id="eval-profile-11-build-only", run_role="source")
+    payload["schemaVersion"] = "1.2"
+    payload["manifest"] = {"evaluationMode": "build-only", "buildCommand": ["mock-compile"]}
+    payload["inputProfile"].update(schemaVersion="1.1")
+    payload["inputProfile"]["observationPolicy"]["dimensions"] = []
+    _refresh_request_hashes(payload)
+    monkeypatch.setattr(agent_main, "_run_command", lambda *args, **kwargs: pytest.fail("invalid profile must not execute"))
+    assert _client(tmp_path).post("/run", json=payload).status_code == 400
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+@pytest.mark.parametrize("bad_setting", ["missing-build", "run-command", "observations", "runtime-input", "unknown-mode"])
+def test_build_only_rejects_invalid_requests_before_commands(tmp_path, monkeypatch, version, bad_setting):
+    payload = _canonical_run_payload(job_id="eval-invalid-build-only", run_role="source")
+    payload["schemaVersion"] = "1.2"
+    payload["inputProfile"]["schemaVersion"] = version
+    payload["manifest"] = {"evaluationMode": "build-only", "buildCommand": ["safe-compiler"]}
+    payload["inputProfile"]["observationPolicy"]["dimensions"] = []
+    if bad_setting == "missing-build":
+        payload["manifest"].pop("buildCommand")
+    elif bad_setting == "run-command":
+        payload["manifest"]["runCommand"] = ["must-never-run"]
+    elif bad_setting == "observations":
+        payload["inputProfile"]["observationPolicy"]["dimensions"] = ["output"]
+    elif bad_setting == "runtime-input":
+        payload["inputProfile"]["argv"] = ["runtime-argument"]
+    else:
+        payload["manifest"]["evaluationMode"] = "build-onyl"
+    _refresh_request_hashes(payload)
+
+    def forbidden_command(*args, **kwargs):
+        raise AssertionError("invalid build-only request must not execute a command")
+
+    monkeypatch.setattr(agent_main, "_run_command", forbidden_command)
+    response = _client(tmp_path).post("/run", json=payload)
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("role", ["source", "target"])
+@pytest.mark.parametrize("preflight_failure", [False, True])
+def test_actual_csharp_diagnostic_producer_and_fallback_are_schema_valid(tmp_path, monkeypatch, role, preflight_failure):
+    from vm_agent.app.build_prerequisites import CSPROJ_MISSING
+
+    payload = _canonical_run_payload(job_id="eval-csharp-diagnostic", run_role=role)
+    payload["files"] = [{
+        "path": "Program.cs",
+        "contentBase64": base64.b64encode(b"class Program { static void Main() {} }").decode("ascii"),
+    }]
+    payload["baselineReference"]["artifactLanguage"] = "csharp"
+    payload["manifest"] = {
+        "buildCommand": ["safe-compiler", "Program.cs"],
+        "runCommand": ["safe-program"],
+    }
+    _refresh_request_hashes(payload)
+    calls = []
+
+    def fake_command(command, **kwargs):
+        calls.append(command)
+        return {"success": True, "exit_code": 0, "timed_out": False,
+                "duration_ms": 1, "stdout": "safe fixture output", "stderr": ""}
+
+    def failed_preflight(*args, **kwargs):
+        raise ValueError("safe prerequisite fixture failure")
+
+    monkeypatch.setattr(agent_main, "_run_command", fake_command)
+    if preflight_failure:
+        monkeypatch.setattr(agent_main, "inspect_build_prerequisites", failed_preflight)
+    response = _client(tmp_path).post("/run", json=payload)
+    assert response.status_code == 200
+    bundle = validate_evaluation_contract(response.json())
+    code = "BUILD_PREREQUISITE_PREFLIGHT_FAILED" if preflight_failure else CSPROJ_MISSING
+    finding = next(item for item in bundle["collectorDiagnostics"] if item["code"] == code)
+    assert finding["dimension"] is None
+    assert finding["severity"] == "warning"
+    assert finding["detail"] == (
+        {"error": "safe prerequisite fixture failure"} if preflight_failure else {"csFiles": ["Program.cs"], "csFileCount": 1}
+    )
+    assert calls == [["safe-compiler", "Program.cs"], ["safe-program"]]
+
+
 def test_run_returns_canonical_evidence_bundle(tmp_path):
     response = _client(tmp_path).post(
         "/run",

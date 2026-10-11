@@ -71,6 +71,52 @@ def test_minimal_agent_run_request_fixture_validates():
     _validate_fixture("agent-run-request.schema.json", "minimal-agent-run-request.json")
 
 
+def test_build_only_contract_fixtures_validate():
+    _validate_fixture("agent-run-request-1.2.schema.json", "minimal-agent-run-request-1.2.json")
+    _validate_fixture("evaluation-report-3.2.schema.json", "build-only-report-3.2.json")
+
+
+@pytest.mark.parametrize("name", ["source-preflight-manifest", "source-preflight-report", "job-closure", "job-annotation", "agent-call-record"])
+def test_platform_addition_fixtures_use_actual_loader(name):
+    fixture = _read_json(CONTRACTS_DIR / "fixtures" / (name + ".json"))
+    assert validate_evaluation_contract(fixture) == fixture
+
+
+def test_closure_contract_rejects_complete_without_confirmed_cleanup():
+    fixture = _read_json(CONTRACTS_DIR / "fixtures/job-closure.json")
+    fixture.update(complete=True, cleanupConfirmed=False, issues=[])
+    with pytest.raises(EvaluationContractError):
+        validate_evaluation_contract(fixture)
+
+
+@pytest.mark.parametrize("invalid_claim", ["none", "execution", "behavior", "comparison", "coverage", "missing-assessment"])
+def test_build_only_report_contract_rejects_behavior_claims(invalid_claim):
+    schema_name = "evaluation-report-3.2.schema.json"
+    report = _read_json(CONTRACTS_DIR / "fixtures" / "build-only-report-3.2.json")
+    report["schemaVersion"] = "3.2"
+    report["evaluationMode"] = "build-only"
+    report["buildAssessment"] = {"source": "passed", "target": "failed"}
+    report["comparisonRef"] = None
+    report["outcome"].update(runVerdict="not-evaluated", codeVerdict="inconclusive", behaviorVerdict="inconclusive")
+    for run in report["runs"].values():
+        run["execution"]["performed"] = False
+    if invalid_claim == "execution":
+        report["runs"]["source"]["execution"]["performed"] = True
+    elif invalid_claim == "behavior":
+        report["outcome"]["behaviorVerdict"] = "matched"
+    elif invalid_claim == "comparison":
+        report["comparisonRef"] = "comparison/result.json"
+    elif invalid_claim == "coverage":
+        report["outcome"]["evidenceCoverage"]["matchedDimensions"] = 1
+    elif invalid_claim == "missing-assessment":
+        report.pop("buildAssessment")
+    if invalid_claim == "none":
+        _validator(schema_name).validate(report)
+    else:
+        with pytest.raises(jsonschema.ValidationError):
+            _validator(schema_name).validate(report)
+
+
 def test_minimal_baseline_reference_fixture_validates():
     _validate_fixture(
         "baseline-reference.schema.json",

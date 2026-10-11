@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "3.2",
+  "evaluationMode": "build-only",
+  "buildAssessment": {"source": "passed", "target": "passed"},
+  "kind": "codeconvert-evaluation-report",
+  "jobId": "eval-same-clean",
+  "caseId": "safe-same-clean",
+  "jobStatus": "COMPLETED",
+  "jobPhase": "FINISHED",
+  "runs": {
+    "source": {
+      "runRole": "source",
+      "runtime": {"os": "windows", "arch": "x64", "artifactLanguage": "cpp"},
+      "runner": {
+        "runnerId": "windows-vm-agent-x64",
+        "provider": "vmware-workstation",
+        "vmName": "windows-eval",
+        "baselineSnapshot": "CC-WinEval-RC2"
+      },
+      "execution": {"performed": false, "evidenceBundleRef": "evidence/source.json"},
+      "lifecycle": {
+        "preflight": {"status": "PASSED", "attempts": 1, "failure": null},
+        "cleanup": {"status": "PASSED", "attempts": 1, "failure": null},
+        "contaminated": false,
+        "environmentStatus": "clean",
+        "runnerStateAfter": "READY"
+      },
+      "failure": null
+    },
+    "target": {
+      "runRole": "target",
+      "runtime": {"os": "windows", "arch": "x64", "artifactLanguage": "python"},
+      "runner": {
+        "runnerId": "windows-vm-agent-x64",
+        "provider": "vmware-workstation",
+        "vmName": "windows-eval",
+        "baselineSnapshot": "CC-WinEval-RC2"
+      },
+      "execution": {"performed": false, "evidenceBundleRef": "evidence/target.json"},
+      "lifecycle": {
+        "preflight": {"status": "PASSED", "attempts": 1, "failure": null},
+        "cleanup": {"status": "PASSED", "attempts": 1, "failure": null},
+        "contaminated": false,
+        "environmentStatus": "clean",
+        "runnerStateAfter": "READY"
+      },
+      "failure": null
+    }
+  },
+  "comparisonRef": null,
+  "outcome": {
+    "runVerdict": "not-evaluated",
+    "codeVerdict": "inconclusive",
+    "behaviorVerdict": "inconclusive",
+    "environmentStatus": "clean",
+    "evidenceCoverage": {
+      "applicableDimensions": 0,
+      "observedDimensions": 0,
+      "matchedDimensions": 0,
+      "mismatchedDimensions": 0,
+      "inconclusiveDimensions": 0,
+      "coverageRatio": 0.0
+    },
+    "failure": null,
+    "verdictReason": "Build-only evaluation: sample execution was not requested; functionality is UNVERIFIED."
+  },
+  "artifacts": [
+    {"kind": "source-bundle", "path": "evidence/source.json", "digest": null},
+    {"kind": "target-bundle", "path": "evidence/target.json", "digest": null}
+  ],
+  "createdAt": "2026-07-14T00:00:01Z"
+}

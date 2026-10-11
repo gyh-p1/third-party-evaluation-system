@@ -1,0 +1,1615 @@
+diff --git a/README.md b/README.md
+index 14c0571..21cab81 100644
+--- a/README.md
++++ b/README.md
+@@ -4,6 +4,8 @@
+ > 状态：**已剥离**；本目录是现役 1.0.26 平台的源码快照，**不含 Git 历史**
+ > 来源与验收证据见下文。本机只做文本/文件整理，**不启动任何运行时**。
+ 
++> 2026-10-11 本地待部署变更：新增显式 build-only（AgentRunRequest 1.2 / EvaluationReport 3.2），复用原提交/证据/清理路径；已发布 schema 保持原文件。仅完成文本实现与人工检查，未运行测试、未部署、未取得真实编译证据。机制、待验收范围与独立回退补丁见 [build-only 交接](docs/build-only.md)。下文来源哈希/文件数属于剥离时历史记录，不是新增版本的发布结论。
++
+ ## 1. 来源
+ 
+ | 项 | 值 |
+diff --git a/apps/remote-controller/remote_host_controller/app/main.py b/apps/remote-controller/remote_host_controller/app/main.py
+index cc905ef..d05c009 100644
+--- a/apps/remote-controller/remote_host_controller/app/main.py
++++ b/apps/remote-controller/remote_host_controller/app/main.py
+@@ -160,6 +160,7 @@ def create_app(
+             "service": SERVICE_NAME,
+             "version": VERSION,
+             "contractSetHash": app.state.contract_set_hash,
++            "supportedEvaluationModes": ["build-and-run", "build-only"],
+             "runnerMode": app.state.runner_mode,
+             "ready": job_service.ready and app.state.contract_manifest_error is None,
+             "comparison": asdict(settings.comparison),
+diff --git a/apps/remote-controller/remote_host_controller/app/services/agent_client.py b/apps/remote-controller/remote_host_controller/app/services/agent_client.py
+index 2476e6f..3574a49 100644
+--- a/apps/remote-controller/remote_host_controller/app/services/agent_client.py
++++ b/apps/remote-controller/remote_host_controller/app/services/agent_client.py
+@@ -319,7 +319,9 @@ class AgentClient:
+ 
+             raise StagingIntegrityError("role staging hash changed before Agent request")
+         payload = {
+-            "schemaVersion": "1.1" if input_profile.get("schemaVersion") == "1.1" else "1.0",
++            "schemaVersion": "1.2" if manifest.get("evaluationMode") == "build-only" else (
++                "1.1" if input_profile.get("schemaVersion") == "1.1" else "1.0"
++            ),
+             "kind": "codeconvert-agent-run-request",
+             "jobId": job_id,
+             "caseId": resolved_case_id,
+@@ -510,7 +512,7 @@ def _load_input_profile(job_dir: Path) -> dict[str, Any]:
+ def _canonical_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+     return {
+         name: manifest[name]
+-        for name in ("buildCommand", "runCommand", "timeoutSeconds")
++        for name in ("buildCommand", "runCommand", "timeoutSeconds", "evaluationMode")
+         if name in manifest
+     }
+ 
+@@ -526,7 +528,7 @@ def _agent_request_timeout_seconds(
+         or input_profile.get("timeoutSeconds")
+         or 20
+     )
+-    command_phases = 2 if manifest.get("buildCommand") else 1
++    command_phases = 2 if manifest.get("buildCommand") and manifest.get("evaluationMode") != "build-only" else 1
+     required_timeout = command_timeout * command_phases + AGENT_REQUEST_GRACE_SECONDS
+     return max(float(configured_timeout), required_timeout)
+ 
+diff --git a/apps/remote-controller/remote_host_controller/app/services/comparison_manifest.py b/apps/remote-controller/remote_host_controller/app/services/comparison_manifest.py
+index fbdead5..9079123 100644
+--- a/apps/remote-controller/remote_host_controller/app/services/comparison_manifest.py
++++ b/apps/remote-controller/remote_host_controller/app/services/comparison_manifest.py
+@@ -13,6 +13,9 @@ def validate_comparison_identity(
+         raise ValueError("comparison manifest kind is invalid")
+     if manifest.get("schemaVersion") != "1.0":
+         raise ValueError("comparison manifest schemaVersion is unsupported")
++    mode = manifest.get("evaluationMode", "build-and-run")
++    if mode not in ("build-and-run", "build-only"):
++        raise ValueError("comparison manifest evaluationMode is unsupported")
+ 
+     manifest_case = _required_text(manifest, "caseId", "comparison manifest")
+     if case_id != manifest_case:
+@@ -35,12 +38,39 @@ def validate_comparison_identity(
+         _required_text(role, "os", role_name)
+         _required_text(role, "arch", role_name)
+         _required_text(role, "artifactLanguage", role_name)
+-        command = role.get("runCommand")
+-        if not isinstance(command, (str, list)) or not command:
+-            raise ValueError(f"{role_name}.runCommand is required")
++        if mode != "build-only":
++            command = role.get("runCommand")
++            if not isinstance(command, (str, list)) or not command:
++                raise ValueError(f"{role_name}.runCommand is required")
++            continue
++        command_name = "buildCommand"
++        command = role.get(command_name)
++        valid = (
++            isinstance(command, str) and bool(command.strip())
++        ) or (
++            isinstance(command, list) and bool(command)
++            and all(isinstance(arg, str) for arg in command)
++            and bool(command[0].strip())
++        )
++        if not valid:
++            raise ValueError(f"{role_name}.{command_name} is required")
++        if "runCommand" in role:
++            raise ValueError(f"{role_name}.runCommand is forbidden in build-only mode")
+     return source, target
+ 
+ 
++def validate_build_only_profile(manifest: dict[str, Any], profile: dict[str, Any]) -> None:
++    if manifest.get("evaluationMode") != "build-only":
++        return
++    policy = profile.get("observationPolicy") or {}
++    if policy.get("dimensions") != []:
++        raise ValueError("build-only requires explicit observationPolicy.dimensions=[]")
++    if profile.get("comparisonPolicy") != {} or "functionalProfile" in profile:
++        raise ValueError("build-only cannot request behavior comparison or functional assessment")
++    if profile.get("argv") != [] or profile.get("stdin") is not None:
++        raise ValueError("build-only cannot request runtime argv/stdin")
++
++
+ def _role(manifest: dict[str, Any], name: str) -> dict[str, Any]:
+     value = manifest.get(name)
+     if not isinstance(value, dict):
+diff --git a/apps/remote-controller/remote_host_controller/app/services/dual_run_orchestrator.py b/apps/remote-controller/remote_host_controller/app/services/dual_run_orchestrator.py
+index fa7b6fb..5fdcd4b 100644
+--- a/apps/remote-controller/remote_host_controller/app/services/dual_run_orchestrator.py
++++ b/apps/remote-controller/remote_host_controller/app/services/dual_run_orchestrator.py
+@@ -114,10 +114,16 @@ class DualRunOrchestrator:
+ 
+         source_cfg = comparison_manifest.get("source", {})
+         target_cfg = comparison_manifest.get("target", {})
++        build_only = comparison_manifest.get("evaluationMode") == "build-only"
++        state["evaluation_mode"] = "build-only" if build_only else "build-and-run"
+         case_id = comparison_manifest.get("caseId", state.get("case_id", ""))
+ 
+         comparison_policy, input_profile_hash = _load_profile_data(job_dir)
+         input_profile = _load_input_profile(job_dir)
++        if build_only:
++            from remote_host_controller.app.services.comparison_manifest import validate_build_only_profile
++
++            validate_build_only_profile(comparison_manifest, input_profile)
+         from remote_host_controller.app.services.runner_resolver import build_role_requirements
+ 
+         requirements = build_role_requirements(comparison_manifest, input_profile)
+@@ -136,12 +142,13 @@ class DualRunOrchestrator:
+ 
+         # ── Phase 1: Run Source ──────────────────────────────────
+         _write_state(job_dir, state, job_phase="BUILDING_SOURCE")
+-        _write_state(job_dir, state, job_phase="RUNNING_SOURCE")
++        if not build_only:
++            _write_state(job_dir, state, job_phase="RUNNING_SOURCE")
+ 
+         try:
+             source_raw = self._agent_client.run(
+                 job_id=job_id, job_dir=str(job_dir),
+-                manifest=_make_agent_manifest(source_cfg),
++                manifest=_make_agent_manifest(source_cfg, build_only=build_only),
+                 run_role="source", runner_profile=source_profile,
+                 case_id=case_id,
+                 artifact_language=source_cfg.get("artifactLanguage", "unknown"),
+@@ -157,6 +164,8 @@ class DualRunOrchestrator:
+                 artifact_root=job_dir / "workdir" / "source",
+                 runner_profile=source_profile,
+             )
++            if build_only:
++                _validate_build_only_bundle(source_bundle)
+             self._persist_json(evidence_dir / "source.json", source_bundle)
+         except Exception:
+             _write_state(job_dir, state, job_phase="CLEANING")
+@@ -170,7 +179,7 @@ class DualRunOrchestrator:
+         source_exec_status = source_bundle.get("execution", {}).get("status", "unavailable")
+         source_build_status = source_bundle.get("build", {}).get("status", "unknown")
+ 
+-        if source_exec_status in ("launch-failed", "timed-out", "blocked"):
++        if not build_only and source_exec_status in ("launch-failed", "timed-out", "blocked"):
+             # Distinguish build failure from launch/unavailability per design §4.2
+             if source_build_status == "failed":
+                 failure_type = FailureCode.CODE_RESULT.value
+@@ -265,6 +274,13 @@ class DualRunOrchestrator:
+                         build_failure=self._build_failure,
+                     ),
+                 )
++                if build_only:
++                    from evaluation_core.report_builder import mark_build_only_report
++
++                    mark_build_only_report(report, source_bundle, None)
++                    report["artifacts"].append({
++                        "kind": "source-bundle", "path": "evidence/source.json", "digest": None,
++                    })
+                 self._persist_report(job_dir, report)
+                 _write_state(job_dir, state, job_phase="FINISHED", job_status="COMPLETED")
+                 return {"job_id": job_id, "status": "COMPLETED"}
+@@ -285,11 +301,12 @@ class DualRunOrchestrator:
+ 
+         # Run target
+         _write_state(job_dir, state, job_phase="BUILDING_TARGET")
+-        _write_state(job_dir, state, job_phase="RUNNING_TARGET")
++        if not build_only:
++            _write_state(job_dir, state, job_phase="RUNNING_TARGET")
+         try:
+             target_raw = self._agent_client.run(
+                 job_id=job_id, job_dir=str(job_dir),
+-                manifest=_make_agent_manifest(target_cfg),
++                manifest=_make_agent_manifest(target_cfg, build_only=build_only),
+                 run_role="target", runner_profile=target_profile,
+                 case_id=case_id,
+                 artifact_language=target_cfg.get("artifactLanguage", "unknown"),
+@@ -305,6 +322,8 @@ class DualRunOrchestrator:
+                 artifact_root=job_dir / "workdir" / "target",
+                 runner_profile=target_profile,
+             )
++            if build_only:
++                _validate_build_only_bundle(target_bundle)
+             self._persist_json(evidence_dir / "target.json", target_bundle)
+         except Exception:
+             _write_state(job_dir, state, job_phase="CLEANING")
+@@ -316,6 +335,54 @@ class DualRunOrchestrator:
+ 
+         target_cleanup_outcome: EnvironmentOutcome | None = None
+ 
++        if build_only:
++            _write_state(job_dir, state, job_phase="CLEANING")
++            target_cleanup_outcome = _cleanup_role(
++                self._vm_lifecycle, target_profile, job_id, "target",
++            )
++            source_run = _build_role_report(
++                self._build_role_run, role="source", cfg=source_cfg,
++                profile=source_profile, evidence_ref="evidence/source.json",
++                cleanup_outcome=restore_outcome, build_failure=self._build_failure,
++                performed=False,
++            )
++            target_run = _build_role_report(
++                self._build_role_run, role="target", cfg=target_cfg,
++                profile=target_profile, evidence_ref="evidence/target.json",
++                cleanup_outcome=target_cleanup_outcome, build_failure=self._build_failure,
++                performed=False,
++            )
++            failure_section = _failure_from_cleanup(
++                target_cleanup_outcome, self._build_failure, "cleanup failed after build evidence was persisted",
++            )
++            if target_cleanup_outcome.contaminated:
++                state["last_error"] = StackFailure(
++                    code=FailureCode.AGENT_UNAVAILABLE,
++                    message=target_cleanup_outcome.reason or "cleanup failed after build-only evaluation",
++                    owner="agent", phase=JobPhase.CLEANING.value, retryable=False,
++                ).to_dict()
++            from evaluation_core.report_builder import mark_build_only_report, summarize_evidence_coverage
++
++            report = self._build_report(
++                job_id=job_id, case_id=case_id, job_status="COMPLETED", job_phase="FINISHED",
++                source_run=source_run, target_run=target_run, comparison_ref=None,
++                outcome=self._build_outcome(
++                    source_run=source_run, target_run=target_run,
++                    run_verdict="not-evaluated", code_verdict="inconclusive", behavior_verdict="inconclusive",
++                    evidence_coverage=summarize_evidence_coverage({}), failure=failure_section,
++                    verdict_reason="Build-only evaluation: sample execution and behavior comparison were not requested; functionality is UNVERIFIED.",
++                ),
++                artifacts=[
++                    {"kind": "source-bundle", "path": "evidence/source.json", "digest": None},
++                    {"kind": "target-bundle", "path": "evidence/target.json", "digest": None},
++                ],
++                created_at=_utc_now(),
++            )
++            mark_build_only_report(report, source_bundle, target_bundle)
++            self._persist_report(job_dir, report)
++            _write_state(job_dir, state, job_phase="FINISHED", job_status="COMPLETED")
++            return {"job_id": job_id, "status": "COMPLETED"}
++
+         # ── Phase 3: Compare ─────────────────────────────────────
+         _write_state(job_dir, state, job_phase="COMPARING")
+ 
+@@ -588,8 +655,10 @@ def _write_state(job_dir: Path, state: dict[str, Any], *, job_phase: str,
+     persist_job_phase(job_dir, state, JobPhase(job_phase))
+ 
+ 
+-def _make_agent_manifest(cfg: dict[str, Any]) -> dict[str, Any]:
++def _make_agent_manifest(cfg: dict[str, Any], *, build_only: bool = False) -> dict[str, Any]:
+     m: dict[str, Any] = {}
++    if build_only:
++        m["evaluationMode"] = "build-only"
+     if cfg.get("buildCommand"):
+         m["buildCommand"] = cfg["buildCommand"]
+     if cfg.get("runCommand"):
+@@ -599,6 +668,20 @@ def _make_agent_manifest(cfg: dict[str, Any]) -> dict[str, Any]:
+     return m
+ 
+ 
++def _validate_build_only_bundle(bundle: dict[str, Any]) -> None:
++    execution = bundle["execution"]
++    if (
++        execution["status"] not in ("unavailable", "blocked")
++        or execution["exitCode"] is not None
++        or execution["durationMs"] != 0
++        or execution["timedOut"]
++        or execution["stdout"]["sizeBytes"] != 0
++        or any(item["status"] != "not-applicable" or item["events"] for item in bundle["observations"].values())
++        or not any(item["code"] == "BUILD_ONLY_EXECUTION_SKIPPED" for item in bundle["collectorDiagnostics"])
++    ):
++        raise ValueError("Agent evidence does not confirm build-only execution was skipped")
++
++
+ def _load_input_profile(job_dir: Path) -> dict[str, Any]:
+     path = job_dir / "input_profile.json"
+     if not path.exists():
+diff --git a/apps/remote-controller/remote_host_controller/app/services/job_service.py b/apps/remote-controller/remote_host_controller/app/services/job_service.py
+index 4a68bcd..bde5d75 100644
+--- a/apps/remote-controller/remote_host_controller/app/services/job_service.py
++++ b/apps/remote-controller/remote_host_controller/app/services/job_service.py
+@@ -142,6 +142,9 @@ class JobService:
+             )
+ 
+             input_profile = self._load_json(job_dir / "input_profile.json")
++            from remote_host_controller.app.services.comparison_manifest import validate_build_only_profile
++
++            validate_build_only_profile(comparison_manifest, input_profile)
+             functional_profile = input_profile.get("functionalProfile")
+             if functional_profile is not None:
+                 from evaluation_core.functional_assessment import validate_functional_profile
+@@ -170,6 +173,7 @@ class JobService:
+                     "caseId": case_id,
+                     "targetOs": target_os,
+                     "targetLang": target_lang,
++                    "evaluationMode": comparison_manifest.get("evaluationMode", "build-and-run"),
+                 },
+             )
+         except Exception:
+@@ -220,6 +224,7 @@ class JobService:
+             status=JobStatus.QUEUED,
+             message="comparison evaluation queued",
+         )
++        state["evaluation_mode"] = comparison_manifest.get("evaluationMode", "build-and-run")
+         self._save_state(job_dir, state)
+ 
+         if assignments is None:
+@@ -342,6 +347,7 @@ class JobService:
+     ) -> dict[str, str]:
+         job_dir = self.jobs_dir / job_id
+         comparison_manifest = {
++            "evaluationMode": state.get("evaluation_mode", "build-and-run"),
+             "source": {
+                 "os": source_runner.os,
+                 "arch": source_runner.arch,
+@@ -396,7 +402,7 @@ class JobService:
+                 "message": reason,
+                 "last_error": failure.to_dict(),
+             })
+-            if failure.code == FailureCode.RUNTIME_UNAVAILABLE or (
++            if comparison_manifest.get("evaluationMode") == "build-only" or failure.code == FailureCode.RUNTIME_UNAVAILABLE or (
+                 failure.code == FailureCode.AGENT_UNAVAILABLE
+                 and execution_attempted
+             ):
+@@ -480,6 +486,7 @@ class JobService:
+                 comparison_manifest = self._load_json(manifest_path)
+             else:
+                 comparison_manifest = {
++                    "evaluationMode": state.get("evaluation_mode", "build-and-run"),
+                     "source": {
+                         "os": source_runner.os if source_runner else state.get("target_os", "unknown"),
+                         "arch": source_runner.arch if source_runner else "x64",
+@@ -726,7 +733,7 @@ class JobService:
+             failure=report_failure,
+             verdict_reason=failure.message,
+         )
+-        return build_evaluation_report_3_0(
++        report = build_evaluation_report_3_0(
+             job_id=job_id,
+             case_id=state["case_id"],
+             job_status=JobStatus.INFRA_ERROR.value,
+@@ -738,6 +745,13 @@ class JobService:
+             artifacts=artifacts,
+             created_at=self._now(),
+         )
++        if comparison_manifest.get("evaluationMode") == "build-only":
++            from evaluation_core.report_builder import mark_build_only_report
++
++            source_bundle = self._load_json(job_dir / source_ref) if source_ref else None
++            target_bundle = self._load_json(job_dir / target_ref) if target_ref else None
++            mark_build_only_report(report, source_bundle, target_bundle)
++        return report
+ 
+     def _persist_canonical_report(self, job_dir: Path, report: dict[str, Any]) -> None:
+         from evaluation_core.evaluation_contracts import validate_evaluation_contract
+diff --git a/apps/remote-controller/remote_host_controller/app/services/job_state.py b/apps/remote-controller/remote_host_controller/app/services/job_state.py
+index fed8603..fc19168 100644
+--- a/apps/remote-controller/remote_host_controller/app/services/job_state.py
++++ b/apps/remote-controller/remote_host_controller/app/services/job_state.py
+@@ -73,7 +73,14 @@ def persist_job_phase(
+         current = JobPhase(str(current_value))
+     except ValueError as exc:
+         raise InvalidJobTransition(JobPhase.QUEUED, next_phase) from exc
+-    assert_transition(current, next_phase)
++    build_only_transition = state.get("evaluation_mode") == "build-only" and (
++        current, next_phase
++    ) in {
++        (JobPhase.BUILDING_SOURCE, JobPhase.COLLECTING_SOURCE),
++        (JobPhase.BUILDING_TARGET, JobPhase.COLLECTING_TARGET),
++    }
++    if not build_only_transition:
++        assert_transition(current, next_phase)
+ 
+     timestamp = now()
+     state["jobPhase"] = next_phase.value
+diff --git a/apps/remote-controller/remote_host_controller/tests/test_agent_client.py b/apps/remote-controller/remote_host_controller/tests/test_agent_client.py
+index 0a627fc..c08cab2 100644
+--- a/apps/remote-controller/remote_host_controller/tests/test_agent_client.py
++++ b/apps/remote-controller/remote_host_controller/tests/test_agent_client.py
+@@ -153,13 +153,14 @@ def test_agent_client_missing_url_raises():
+         runner.run(job_id="test", job_dir="/tmp", manifest={}, run_role="source", runner_profile=profile)
+ 
+ 
+-def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch):
++@pytest.mark.parametrize("build_only", [False, True])
++def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch, build_only):
+     workdir = tmp_path / "workdir"
+     (workdir / "source").mkdir(parents=True)
+     (workdir / "target").mkdir(parents=True)
+     (workdir / "source" / "main.cpp").write_text("source-code", encoding="utf-8")
+     (workdir / "target" / "main.py").write_text("target-code", encoding="utf-8")
+-    _write_input_profile(tmp_path / "input_profile.json")
++    _write_input_profile(tmp_path / "input_profile.json", observationPolicy={"dimensions": [] if build_only else ["output"]})
+     captured = {}
+ 
+     class Response:
+@@ -179,7 +180,7 @@ def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch):
+         job_id="j1",
+         case_id="case-1",
+         job_dir=str(tmp_path),
+-        manifest={"runCommand": ["main.exe"]},
++        manifest={"evaluationMode": "build-only", "buildCommand": ["safe-compiler", "main.cpp"]} if build_only else {"runCommand": ["main.exe"]},
+         run_role="source",
+         artifact_language="cpp",
+         runner_profile=_make_profile(),
+@@ -195,7 +196,11 @@ def test_agent_client_uploads_only_selected_role_files(tmp_path, monkeypatch):
+         "path": "main.cpp",
+         "contentBase64": base64.b64encode(b"source-code").decode("ascii"),
+     }]
+-    assert captured["payload"]["inputProfile"]["observationPolicy"]["dimensions"] == ["output"]
++    assert captured["payload"]["inputProfile"]["observationPolicy"]["dimensions"] == ([] if build_only else ["output"])
++    assert captured["payload"]["schemaVersion"] == ("1.2" if build_only else "1.0")
++    if build_only:
++        assert captured["payload"]["manifest"]["evaluationMode"] == "build-only"
++        assert "runCommand" not in captured["payload"]["manifest"]
+     assert captured["payload"]["caseId"] == "case-1"
+     assert captured["payload"]["baselineReference"]["artifactLanguage"] == "cpp"
+     assert captured["payload"]["runtime"]["os"] == "windows"
+diff --git a/apps/remote-controller/remote_host_controller/tests/test_comparison_jobs.py b/apps/remote-controller/remote_host_controller/tests/test_comparison_jobs.py
+index 0097195..481c0bc 100644
+--- a/apps/remote-controller/remote_host_controller/tests/test_comparison_jobs.py
++++ b/apps/remote-controller/remote_host_controller/tests/test_comparison_jobs.py
+@@ -25,7 +25,7 @@ def _comparison_capsule_bytes(*, source_exit: int = 7, target_exit: int = 7,
+                               source_fail_build: bool = False,
+                               target_fail_launch: bool = False,
+                               source_os: str = "windows",
+-                              target_os: str = "windows") -> bytes:
++                              target_os: str = "windows", build_only: bool = False) -> bytes:
+     comp_manifest = {
+         "kind": "codeconvert-comparison-manifest",
+         "schemaVersion": "1.0",
+@@ -55,6 +55,13 @@ def _comparison_capsule_bytes(*, source_exit: int = 7, target_exit: int = 7,
+         "observationPolicy": {"dimensions": ["output"]},
+         "comparisonPolicy": {"output": {"stdoutMode": "exact", "stderrMode": "exact"}},
+     }
++    if build_only:
++        comp_manifest["evaluationMode"] = "build-only"
++        for role in ("source", "target"):
++            comp_manifest[role].pop("runCommand")
++            comp_manifest[role]["buildCommand"] = ["compile-" + role]
++        input_profile["observationPolicy"]["dimensions"] = []
++        input_profile["comparisonPolicy"] = {}
+ 
+     buffer = io.BytesIO()
+     with zipfile.ZipFile(buffer, mode="w") as zf:
+@@ -191,6 +198,47 @@ linux:
+ # ── Tests ───────────────────────────────────────────────────────────
+ 
+ 
++def test_build_only_submission_keeps_admission_gate_and_returns_build_evidence(tmp_path):
++    from remote_host_controller.tests.fake_agent_client import _make_default_run_response
++
++    responses = []
++    for role in ("source", "target"):
++        response = _make_default_run_response(role)
++        response["execution"].update(status="unavailable", exitCode=None, stdout="", durationMs=0)
++        response["observations"] = {
++            name: {"status": "not-applicable", "events": [], "limitations": []}
++            for name in ("output", "filesystem", "processes", "registry", "network")
++        }
++        response["collectorDiagnostics"] = [{
++            "code": "BUILD_ONLY_EXECUTION_SKIPPED", "severity": "info",
++            "dimension": None, "message": "sample execution skipped",
++        }]
++        responses.append(response)
++    agent = FakeAgentClient(source_response=responses[0], target_response=responses[1])
++    client = _create_comparison_app(tmp_path, agent_client=agent)
++    capsule = _comparison_capsule_bytes(build_only=True)
++    request_data = {"caseId": "case-001", "targetOs": "windows", "targetLang": "python",
++                    **admission_data(capsule, case_id="case-001")}
++    blocked_classification = classification_for(capsule, case_id="case-001", admission_status="BLOCKED", blocking_reason="input_error")
++    blocked = client.post("/api/jobs", data={**request_data, "classification": json.dumps(blocked_classification)},
++                          files={"file": ("capsule.zip", capsule, "application/zip")})
++    assert blocked.status_code == 403
++    assert agent.run_calls == []
++    accepted = client.post("/api/jobs", data=request_data, files={"file": ("capsule.zip", capsule, "application/zip")})
++    assert accepted.status_code == 200
++    assert accepted.json()["jobStatus"] == "COMPLETED"
++    job_id = accepted.json()["jobId"]
++    report = client.get("/api/jobs/" + job_id + "/report").json()
++    assert report["evaluationMode"] == "build-only"
++    assert report["buildAssessment"] == {"source": "passed", "target": "passed"}
++    assert report["comparisonRef"] is None
++    assert all(call["manifest"]["evaluationMode"] == "build-only" for call in agent.run_calls)
++    for role in ("source", "target"):
++        bundle = json.loads((tmp_path / "jobs" / job_id / "evidence" / (role + ".json")).read_text(encoding="utf-8"))
++        assert bundle["build"]["exitCode"] == 0
++        assert bundle["execution"]["status"] == "unavailable"
++
++
+ def test_job_state_exposes_source_and_target_runner_assignments(tmp_path):
+     source = _make_fake_source_response(exit_code=0, stdout="ok\n")
+     target = _make_fake_target_response(exit_code=0, stdout="ok\n")
+diff --git a/apps/remote-controller/remote_host_controller/tests/test_dual_run_orchestrator.py b/apps/remote-controller/remote_host_controller/tests/test_dual_run_orchestrator.py
+index 2e3c7e9..f0d4994 100644
+--- a/apps/remote-controller/remote_host_controller/tests/test_dual_run_orchestrator.py
++++ b/apps/remote-controller/remote_host_controller/tests/test_dual_run_orchestrator.py
+@@ -64,6 +64,84 @@ def _make_fake_vm_lifecycle():
+ # ── Phase transitions ───────────────────────────────────────────────
+ 
+ 
++@pytest.mark.parametrize("source_exit,target_exit", [(0, 0), (1, 0), (0, 1), (None, 0)])
++@pytest.mark.parametrize("cleanup_failure", [None, "source", "target"])
++@pytest.mark.parametrize("dual_runner", [False, True])
++def test_build_only_collects_both_builds_without_comparison(tmp_path, source_exit, target_exit, cleanup_failure, dual_runner):
++    from remote_host_controller.app.services.dual_run_orchestrator import DualRunOrchestrator
++
++    responses = []
++    for role, exit_code in (("source", source_exit), ("target", target_exit)):
++        response = _make_default_run_response(role)
++        response["build"].update(status="completed" if exit_code == 0 else "failed", exitCode=exit_code)
++        response["execution"].update(status="unavailable" if exit_code == 0 else "blocked", exitCode=None, stdout="", durationMs=0)
++        response["observations"] = {
++            name: {"status": "not-applicable", "events": [], "limitations": []}
++            for name in ("output", "filesystem", "processes", "registry", "network")
++        }
++        response["collectorDiagnostics"] = [{
++            "code": "BUILD_ONLY_EXECUTION_SKIPPED", "severity": "info",
++            "dimension": None, "message": "sample execution skipped",
++        }]
++        responses.append(response)
++    agent = FakeAgentClient(source_response=responses[0], target_response=responses[1])
++    lifecycle = _make_fake_vm_lifecycle()
++    clean_role = lifecycle.cleanup
++
++    def cleanup(profile, job_id="", run_role=""):
++        outcome = clean_role(profile, job_id=job_id, run_role=run_role)
++        if run_role == cleanup_failure:
++            return EnvironmentOutcome(
++                status="FAILED", attempts=1, contaminated=True, runner_state_after="QUARANTINED",
++                failure_type="SNAPSHOT_RESTORE_FAILED", reason="restore failed",
++            )
++        return outcome
++
++    lifecycle.cleanup = cleanup
++    source_profile = _make_profile()
++    target_profile = _make_role_profile("linux-runner", "linux", ["python"]) if dual_runner else source_profile
++    if dual_runner:
++        agent.capabilities_by_url[target_profile.agent_url] = {**agent.capabilities, "os": "linux"}
++
++    def forbidden_comparator(*args, **kwargs):
++        raise AssertionError("build-only must never invoke the comparator")
++
++    profile = {
++        "schemaVersion": "1.0", "kind": "codeconvert-input-profile", "profileId": "build-only",
++        "argv": [], "stdin": None, "environment": {}, "workingDirectory": "workspace",
++        "timeoutSeconds": 20, "fixtures": [], "observationPolicy": {"dimensions": []}, "comparisonPolicy": {},
++    }
++    (tmp_path / "input_profile.json").write_text(json.dumps(profile), encoding="utf-8")
++    manifest = {
++        "caseId": "build-only", "evaluationMode": "build-only",
++        "source": {"artifactLanguage": "cpp", "os": "windows", "arch": "x64", "buildCommand": ["compile-source"]},
++        "target": {"artifactLanguage": "python", "os": target_profile.os, "arch": "x64", "buildCommand": ["compile-target"]},
++    }
++    orchestrator = DualRunOrchestrator(agent_client=agent, vm_lifecycle=lifecycle, comparator=forbidden_comparator)
++    orchestrator.execute(job_id="eval-build-only", job_dir=tmp_path, comparison_manifest=manifest,
++                         state={"case_id": "build-only"}, source_runner_profile=source_profile,
++                         target_runner_profile=target_profile)
++    assert [call["run_role"] for call in agent.run_calls] == (["source"] if cleanup_failure == "source" else ["source", "target"])
++    assert all(call["manifest"]["evaluationMode"] == "build-only" for call in agent.run_calls)
++    assert lifecycle.events == (["acquire", "cleanup"] if cleanup_failure == "source" else ["acquire", "cleanup", "acquire", "cleanup"])
++    report = json.loads((tmp_path / "evaluation_report.json").read_text(encoding="utf-8"))
++    assert report["evaluationMode"] == "build-only"
++    assert report["buildAssessment"] == {
++        "source": "passed" if source_exit == 0 else "inconclusive" if source_exit is None else "failed",
++        "target": "inconclusive" if cleanup_failure == "source" else "passed" if target_exit == 0 else "failed",
++    }
++    assert report["comparisonRef"] is None
++    assert report["outcome"]["behaviorVerdict"] == "inconclusive"
++    assert report["outcome"]["codeVerdict"] == "inconclusive"
++    assert all(not run["execution"]["performed"] for run in report["runs"].values())
++    assert report["outcome"]["environmentStatus"] == ("contaminated" if cleanup_failure else "clean")
++    if cleanup_failure:
++        assert report["runs"][cleanup_failure]["lifecycle"]["runnerStateAfter"] == "QUARANTINED"
++    assert not (tmp_path / "comparison" / "result.json").exists()
++    assert not (tmp_path / "functional_assessment.json").exists()
++    assert "functionality is UNVERIFIED" in (tmp_path / "evaluation_report.md").read_text(encoding="utf-8")
++
++
+ def test_dual_runner_executes_and_cleans_roles_sequentially(tmp_path):
+     from remote_host_controller.app.services.dual_run_orchestrator import DualRunOrchestrator
+ 
+diff --git a/apps/remote-controller/remote_host_controller/tests/test_health.py b/apps/remote-controller/remote_host_controller/tests/test_health.py
+index 236a483..fe7b7cb 100644
+--- a/apps/remote-controller/remote_host_controller/tests/test_health.py
++++ b/apps/remote-controller/remote_host_controller/tests/test_health.py
+@@ -23,6 +23,7 @@ def test_health_reports_controller_identity():
+         "service": "remote-host-controller",
+         "version": "1.0.0",
+         "contractSetHash": compute_contract_set_hash(),
++        "supportedEvaluationModes": ["build-and-run", "build-only"],
+         "runnerMode": "mock",
+         "ready": True,
+         "comparison": {
+diff --git a/apps/remote-controller/remote_host_controller/tests/test_job_state.py b/apps/remote-controller/remote_host_controller/tests/test_job_state.py
+index 5c5233b..d10ac37 100644
+--- a/apps/remote-controller/remote_host_controller/tests/test_job_state.py
++++ b/apps/remote-controller/remote_host_controller/tests/test_job_state.py
+@@ -77,6 +77,22 @@ def test_active_execution_phase_can_transition_to_cleanup_after_failure(tmp_path
+     assert state["jobPhase"] == "FINISHED"
+ 
+ 
++@pytest.mark.parametrize("role", ["SOURCE", "TARGET"])
++@pytest.mark.parametrize("mode", ["build-only", "build-and-run", None])
++def test_only_build_only_can_collect_directly_after_build(tmp_path, role, mode):
++    from remote_host_controller.app.services.job_state import InvalidJobTransition, persist_job_phase
++
++    state = {"jobPhase": "BUILDING_" + role, "evaluation_mode": mode}
++    next_phase = JobPhase("COLLECTING_" + role)
++    if mode == "build-only":
++        persist_job_phase(tmp_path, state, next_phase)
++        assert state["jobPhase"] == next_phase.value
++    else:
++        with pytest.raises(InvalidJobTransition):
++            persist_job_phase(tmp_path, state, next_phase)
++        assert not (tmp_path / "lifecycle.jsonl").exists()
++
++
+ def test_finished_phase_is_terminal(tmp_path):
+     from remote_host_controller.app.services.job_state import (
+         InvalidJobTransition,
+diff --git a/apps/vm-agent/vm_agent/app/main.py b/apps/vm-agent/vm_agent/app/main.py
+index 42982da..bb2bc78 100644
+--- a/apps/vm-agent/vm_agent/app/main.py
++++ b/apps/vm-agent/vm_agent/app/main.py
+@@ -70,6 +70,7 @@ def create_app(
+             "status": "ok",
+             "version": AGENT_VERSION,
+             "contractSetHash": contract_set_hash,
++            "supportedEvaluationModes": ["build-and-run", "build-only"],
+             "os": capabilities["os"],
+             "arch": capabilities["arch"],
+             "languages": list(capabilities["languages"]),
+@@ -114,6 +115,7 @@ def create_app(
+         manifest = payload.get("manifest")
+         if not isinstance(manifest, dict):
+             raise HTTPException(status_code=400, detail="manifest is required")
++        build_only = manifest.get("evaluationMode") == "build-only"
+ 
+         phase_events: list[dict] = []
+         collector_diagnostics: list[dict] = []
+@@ -138,7 +140,7 @@ def create_app(
+             runtime_context=runtime_context,
+         )
+         observation_policy = input_profile.get("observationPolicy") or {}
+-        dimensions = set(observation_policy.get("dimensions") or ["output"])
++        dimensions = set() if build_only else set(observation_policy.get("dimensions") or ["output"])
+         process_result: dict[str, Any] | None = None
+         execution_result: dict[str, Any] | None = None
+         filesystem_before = None
+@@ -163,20 +165,32 @@ def create_app(
+                 })
+ 
+         def respond(build: dict, execution: dict) -> dict:
+-            observations, diagnostics = build_observations(
+-                workspace=workspace,
+-                dimensions=dimensions,
+-                filesystem_before=filesystem_before,
+-                observation_policy=observation_policy,
+-                initial_diagnostics=collector_diagnostics,
+-                process_result=process_result,
+-                execution_result=execution_result,
+-                filesystem_initial_error=filesystem_initial_error,
+-                max_observed_files=settings.max_observed_files,
+-                max_file_bytes=settings.max_file_bytes,
+-                max_snapshot_bytes=settings.max_snapshot_bytes,
+-                snapshotter=snapshot_workspace,
+-            )
++            if build_only:
++                observations = {
++                    name: {"status": "not-applicable", "events": [],
++                           "limitations": ["behavior not evaluated in build-only mode"]}
++                    for name in ("output", "filesystem", "processes", "registry", "network")
++                }
++                diagnostics = list(collector_diagnostics)
++                diagnostics.append({
++                    "code": "BUILD_ONLY_EXECUTION_SKIPPED", "severity": "info",
++                    "dimension": None, "message": "Sample execution and behavior collection were not requested.",
++                })
++            else:
++                observations, diagnostics = build_observations(
++                    workspace=workspace,
++                    dimensions=dimensions,
++                    filesystem_before=filesystem_before,
++                    observation_policy=observation_policy,
++                    initial_diagnostics=collector_diagnostics,
++                    process_result=process_result,
++                    execution_result=execution_result,
++                    filesystem_initial_error=filesystem_initial_error,
++                    max_observed_files=settings.max_observed_files,
++                    max_file_bytes=settings.max_file_bytes,
++                    max_snapshot_bytes=settings.max_snapshot_bytes,
++                    snapshotter=snapshot_workspace,
++                )
+             result = _evidence_response(
+                 job_id, case_id, run_role, build, execution,
+                 diagnostics, observations,
+@@ -254,6 +268,13 @@ def create_app(
+             phase_events.append({"phase": "BUILDING_" + run_role.upper(), "startedAt": build_start, "endedAt": build_end})
+             build = _evidence_build(_successful_skipped_step(), status="completed")
+ 
++        if build_only:
++            execution = _evidence_execution(
++                status="unavailable", exit_code=None, duration_ms=0, timed_out=False,
++                stdout="", stderr="",
++            )
++            return respond(build, execution)
++
+         run_command = manifest.get("runCommand")
+         if not run_command:
+             execution = _evidence_execution(status="blocked", exit_code=None, duration_ms=0, timed_out=False,
+diff --git a/apps/vm-agent/vm_agent/tests/test_agent_run.py b/apps/vm-agent/vm_agent/tests/test_agent_run.py
+index 6120e16..86c8845 100644
+--- a/apps/vm-agent/vm_agent/tests/test_agent_run.py
++++ b/apps/vm-agent/vm_agent/tests/test_agent_run.py
+@@ -124,6 +124,70 @@ def _post_run(client: TestClient, payload: dict):
+     return client.post("/run", json=complete)
+ 
+ 
++@pytest.mark.parametrize("version", ["1.0", "1.1"])
++@pytest.mark.parametrize("exit_code,timed_out", [(0, False), (1, False), (None, True)])
++def test_build_only_calls_only_build_command(tmp_path, monkeypatch, version, exit_code, timed_out):
++    payload = _canonical_run_payload(job_id="eval-build-only", run_role="source")
++    payload["schemaVersion"] = "1.2"
++    payload["inputProfile"]["schemaVersion"] = version
++    payload["manifest"] = {"evaluationMode": "build-only", "buildCommand": ["safe-compiler", "hello.py"]}
++    payload["inputProfile"]["observationPolicy"]["dimensions"] = []
++    _refresh_request_hashes(payload)
++    calls = []
++
++    def fake_command(command, **kwargs):
++        calls.append(command)
++        return {"success": exit_code == 0 and not timed_out, "exit_code": exit_code,
++                "timed_out": timed_out, "duration_ms": 12,
++                "stdout": "compiler output", "stderr": "compiler diagnostic"}
++
++    def forbidden_collector(**kwargs):
++        raise AssertionError("build-only must not collect sample behavior")
++
++    monkeypatch.setattr(agent_main, "_run_command", fake_command)
++    monkeypatch.setattr(agent_main, "build_observations", forbidden_collector)
++    monkeypatch.setattr(agent_main, "inspect_build_prerequisites", lambda *args, **kwargs: [])
++    response = _client(tmp_path).post("/run", json=payload)
++    assert response.status_code == 200
++    bundle = validate_evaluation_contract(response.json())
++    assert calls == [["safe-compiler", "hello.py"]]
++    assert bundle["build"]["exitCode"] == exit_code
++    assert bundle["build"]["status"] == ("completed" if exit_code == 0 else "failed")
++    assert bundle["build"]["stdout"]["normalizedText"] == "compiler output"
++    assert bundle["execution"]["exitCode"] is None
++    assert bundle["execution"]["status"] in ("unavailable", "blocked")
++    assert all(item["status"] == "not-applicable" for item in bundle["observations"].values())
++    assert any(item["code"] == "BUILD_ONLY_EXECUTION_SKIPPED" for item in bundle["collectorDiagnostics"])
++
++
++@pytest.mark.parametrize("version", ["1.0", "1.1"])
++@pytest.mark.parametrize("bad_setting", ["missing-build", "run-command", "observations", "runtime-input", "unknown-mode"])
++def test_build_only_rejects_invalid_requests_before_commands(tmp_path, monkeypatch, version, bad_setting):
++    payload = _canonical_run_payload(job_id="eval-invalid-build-only", run_role="source")
++    payload["schemaVersion"] = "1.2"
++    payload["inputProfile"]["schemaVersion"] = version
++    payload["manifest"] = {"evaluationMode": "build-only", "buildCommand": ["safe-compiler"]}
++    payload["inputProfile"]["observationPolicy"]["dimensions"] = []
++    if bad_setting == "missing-build":
++        payload["manifest"].pop("buildCommand")
++    elif bad_setting == "run-command":
++        payload["manifest"]["runCommand"] = ["must-never-run"]
++    elif bad_setting == "observations":
++        payload["inputProfile"]["observationPolicy"]["dimensions"] = ["output"]
++    elif bad_setting == "runtime-input":
++        payload["inputProfile"]["argv"] = ["runtime-argument"]
++    else:
++        payload["manifest"]["evaluationMode"] = "build-onyl"
++    _refresh_request_hashes(payload)
++
++    def forbidden_command(*args, **kwargs):
++        raise AssertionError("invalid build-only request must not execute a command")
++
++    monkeypatch.setattr(agent_main, "_run_command", forbidden_command)
++    response = _client(tmp_path).post("/run", json=payload)
++    assert response.status_code == 400
++
++
+ def test_run_returns_canonical_evidence_bundle(tmp_path):
+     response = _client(tmp_path).post(
+         "/run",
+diff --git a/apps/vm-agent/vm_agent/tests/test_health.py b/apps/vm-agent/vm_agent/tests/test_health.py
+index d786250..3e7c314 100644
+--- a/apps/vm-agent/vm_agent/tests/test_health.py
++++ b/apps/vm-agent/vm_agent/tests/test_health.py
+@@ -34,6 +34,7 @@ def test_health_reports_only_stable_agent_identity_and_real_capabilities(tmp_pat
+         "status": "ok",
+         "version": "1.0.0",
+         "contractSetHash": build_contract_set_manifest()["contractSetHash"],
++        "supportedEvaluationModes": ["build-and-run", "build-only"],
+         "os": "linux",
+         "arch": "x64",
+         "languages": ["python"],
+diff --git a/infra/remote-stack/release-files.json b/infra/remote-stack/release-files.json
+index f7fbb30..10d7a36 100644
+--- a/infra/remote-stack/release-files.json
++++ b/infra/remote-stack/release-files.json
+@@ -77,6 +77,7 @@
+ 
+     {"source": "packages/evaluation-contracts/agent-run-request.schema.json", "destination": "contracts/evaluation/agent-run-request.schema.json"},
+     {"source": "packages/evaluation-contracts/agent-run-request-1.1.schema.json", "destination": "contracts/evaluation/agent-run-request-1.1.schema.json"},
++    {"source": "packages/evaluation-contracts/agent-run-request-1.2.schema.json", "destination": "contracts/evaluation/agent-run-request-1.2.schema.json"},
+     {"source": "packages/evaluation-contracts/baseline-reference.schema.json", "destination": "contracts/evaluation/baseline-reference.schema.json"},
+     {"source": "packages/evaluation-contracts/batch-progress-2.0.schema.json", "destination": "contracts/evaluation/batch-progress-2.0.schema.json"},
+     {"source": "packages/evaluation-contracts/batch-registry-definitions.schema.json", "destination": "contracts/evaluation/batch-registry-definitions.schema.json"},
+@@ -87,6 +88,7 @@
+     {"source": "packages/evaluation-contracts/enums.schema.json", "destination": "contracts/evaluation/enums.schema.json"},
+     {"source": "packages/evaluation-contracts/evaluation-report-3.0.schema.json", "destination": "contracts/evaluation/evaluation-report-3.0.schema.json"},
+     {"source": "packages/evaluation-contracts/evaluation-report-3.1.schema.json", "destination": "contracts/evaluation/evaluation-report-3.1.schema.json"},
++    {"source": "packages/evaluation-contracts/evaluation-report-3.2.schema.json", "destination": "contracts/evaluation/evaluation-report-3.2.schema.json"},
+     {"source": "packages/evaluation-contracts/evidence-bundle.schema.json", "destination": "contracts/evaluation/evidence-bundle.schema.json"},
+     {"source": "packages/evaluation-contracts/functional-assessment.schema.json", "destination": "contracts/evaluation/functional-assessment.schema.json"},
+     {"source": "packages/evaluation-contracts/functional-profile.schema.json", "destination": "contracts/evaluation/functional-profile.schema.json"},
+diff --git a/packages/evaluation-contracts/README.md b/packages/evaluation-contracts/README.md
+index d34bd7e..51a9c6b 100644
+--- a/packages/evaluation-contracts/README.md
++++ b/packages/evaluation-contracts/README.md
+@@ -15,6 +15,7 @@ This directory is the source of truth for public evaluation fields shared by the
+ 
+ ## EvaluationReport Versions
+ 
++- 本地待部署的 build-only 扩展使用 **AgentRunRequest 1.2 / EvaluationReport 3.2**。新增独立 schema，已发布 1.0/1.1 请求与 3.0/3.1 报告文件保持原字节；普通 job 的版本选择不变。1.2 接受 InputProfile 1.0 或 1.1，但禁止 functionalProfile、运行输入与行为观察；3.2 独立报告 buildAssessment，runVerdict=not-evaluated，codeVerdict/behaviorVerdict=inconclusive。正式 manifest 的最新版本登记改为 1.2/3.2，完整契约哈希随新增 schema 改变，Controller/Agent 必须一起升级。见[机制与验收](../../docs/build-only.md)。本剥离仓库无 TypeScript 消费者，故本轮只更新实际 Python 消费者；外部消费者须支持新版本后才接入 build-only。
+ - EvaluationReport 3.0 remains the immutable default report contract. EvaluationReport 3.1 preserves its verdict structure and adds an optional `functional-assessment` artifact kind only for InputProfile 1.1 jobs.
+ - EvaluationReport 3.0 has no top-level `selectedRunner`, `environment`, `sourceBundleRef`, or `targetBundleRef`. Each role owns its runner, execution, lifecycle, and failure facts.
+ - `selectedRunner` remains canonical inside AgentRunRequest and EvidenceBundle runtime objects. Its removal is limited to the EvaluationReport 3.0 top level.
+diff --git a/packages/evaluation-contracts/field-registry.md b/packages/evaluation-contracts/field-registry.md
+index b59f312..38a3aa2 100644
+--- a/packages/evaluation-contracts/field-registry.md
++++ b/packages/evaluation-contracts/field-registry.md
+@@ -10,6 +10,9 @@ Canonical names apply to HTTP JSON, persisted JSON artifacts, MCP responses, and
+ | `caseId` | string | non-empty | no | Evaluator | Stable case identity | 1.0 | `case_id` |
+ | `runRole` | string | `source`, `target` | no | Controller | Identifies which artifact role an Agent request or evidence bundle represents | 1.0 | `run_role` |
+ | `manifest` | object | AgentRunRequest manifest | no | Controller | Role-specific build/run commands sent to the Agent | 1.0 | snake_case command members |
++| `evaluationMode` | string | `build-only` in AgentRunRequest 1.2 / EvaluationReport 3.2; optional `build-and-run` or `build-only` in comparison manifest | no when present | Controller / Case author | Explicitly selects build-only; absence in comparison manifest retains the old build-and-run path | AgentRunRequest 1.2 / EvaluationReport 3.2 | - |
++| `buildAssessment` | object | source/target: `passed`, `failed`, `inconclusive` | no | Evaluation Core | Per-role build conclusion from raw build.status/exitCode; timeout/launch failure/missing evidence are inconclusive; separate from functionality | EvaluationReport 3.2 | - |
++| `supportedEvaluationModes` | array | `build-and-run`, `build-only` | no | Controller / Agent | Modes advertised by health; availability still requires matching contract hashes, runner readiness and isolation | build-only extension | - |
+ | `files` | array | AgentRunRequest file entries | no | Controller | Selected role files and verified fixtures sent to the Agent | 1.0 | - |
+ | `contentBase64` | string | base64 text | no | Controller | Encoded Agent request file content | 1.0 | `content_b64` |
+ | `inputProfile` | object | InputProfile | no | Controller | Canonical execution and observation conditions sent to the Agent | 1.0 | `input_profile` |
+@@ -29,12 +32,13 @@ Canonical names apply to HTTP JSON, persisted JSON artifacts, MCP responses, and
+ | `runner` | object or null | schema-defined physical runner identity | yes | Controller | Runner selected for one report role; null when no runner was assigned | 3.0 | top-level `selectedRunner` in report 2.0 |
+ | `runnerId` | string | configured runner ID | no | Controller | Stable physical runner ID inside a role's runner group | 3.0 | report 2.0 `selectedRunner` |
+ | `execution` | object | `performed`, `evidenceBundleRef` | no | Controller | Whether the role reached Agent `/run` and where its canonical evidence was persisted | 3.0 | report 2.0 bundle reference fields |
++| `runs.*.execution.performed` (3.2) | boolean | false | no | Controller | Sample execution was not requested; calling Agent /run for compilation alone does not set this true; evidenceBundleRef still references compiler evidence | EvaluationReport 3.2 | - |
+ | `lifecycle` | object | preflight, cleanup, contamination, environment result | no | Controller | Role-specific environment lifecycle facts | 3.0 | report 2.0 `environment` |
+ | `outcome` | object | verdicts, coverage, environment summary, failure, reason | no | Controller | Canonical job-level conclusions projected from role facts and comparison evidence | 3.0 | report 2.0 top-level verdict fields |
+ | `isolation` | object or null | schema-defined isolation attestation | yes | Controller / Evaluation Core | Optional network-isolation attestation (C7): declared egress policy plus `verifiedBy` runtime-checkable evidence, the `permitted` gate decision, and declaration-vs-observation `alarms`; absent for jobs without an egress permit | 3.0 / 3.1 | - |
+ | `comparisonRef` | string or null | non-empty Controller evidence identity when present; may be a URI, absolute identity, or opaque reference | yes | Controller | Identifies the canonical ComparisonResult in Controller evidence space; consumers must not interpret it as a local filesystem path | EvaluationReport 2.0 / 3.0 | - |
+ | `executionStatus` | string | `executionStatus` enum | no | Agent | Whether process execution produced complete evidence | 1.0 | step `success` |
+-| `runVerdict` | string | `runnable`, `partial-runnable`, `not-runnable`, `blocked` | no | Evaluator | Target executability conclusion | 2.0 | - |
++| `runVerdict` | string | `runnable`, `partial-runnable`, `not-runnable`, `blocked`; 3.2: `not-evaluated` | no | Evaluator | Target executability conclusion; build-only 3.2 explicitly makes no execution claim | 2.0 / 3.2 | - |
+ | `codeVerdict` | string | `codeVerdict` enum | no | Evaluator | Final code conclusion from all evidence layers | 2.0 | `finalVerdict`, `finalStatus` |
+ | `behaviorVerdict` | string | `behaviorVerdict` enum | no | Comparator | Source/target behavior consistency conclusion | 1.0 | `behaviorComparison.status` |
+ | `environmentStatus` | string | `environmentStatus` enum | no | Controller | Environment cleanliness and availability conclusion | 2.0 | derived environment state |
+diff --git a/packages/evaluation-core/evaluation_core/contract_manifest.py b/packages/evaluation-core/evaluation_core/contract_manifest.py
+index 0c01ccc..8166c18 100644
+--- a/packages/evaluation-core/evaluation_core/contract_manifest.py
++++ b/packages/evaluation-core/evaluation_core/contract_manifest.py
+@@ -15,9 +15,9 @@ class ContractManifestError(ValueError):
+ 
+ 
+ OFFICIAL_CONTRACTS = {
+-    "AgentRunRequest": "agent-run-request-1.1.schema.json",
++    "AgentRunRequest": "agent-run-request-1.2.schema.json",
+     "EvidenceBundle": "evidence-bundle.schema.json",
+-    "EvaluationReport": "evaluation-report-3.1.schema.json",
++    "EvaluationReport": "evaluation-report-3.2.schema.json",
+     "BatchProgress": "batch-progress-2.0.schema.json",
+ }
+ 
+diff --git a/packages/evaluation-core/evaluation_core/evaluation_contracts.py b/packages/evaluation-core/evaluation_core/evaluation_contracts.py
+index 4f0fa28..986a0ba 100644
+--- a/packages/evaluation-core/evaluation_core/evaluation_contracts.py
++++ b/packages/evaluation-core/evaluation_core/evaluation_contracts.py
+@@ -23,6 +23,7 @@ CONTRACTS_DIR = (
+ SCHEMA_BY_KIND_VERSION = {
+     ("codeconvert-agent-run-request", "1.0"): "agent-run-request.schema.json",
+     ("codeconvert-agent-run-request", "1.1"): "agent-run-request-1.1.schema.json",
++    ("codeconvert-agent-run-request", "1.2"): "agent-run-request-1.2.schema.json",
+     ("codeconvert-input-profile", "1.0"): "input-profile.schema.json",
+     ("codeconvert-input-profile", "1.1"): "input-profile-1.1.schema.json",
+     ("codeconvert-functional-profile", "1.0"): "functional-profile.schema.json",
+@@ -32,6 +33,7 @@ SCHEMA_BY_KIND_VERSION = {
+     ("codeconvert-comparison-result", "1.0"): "comparison-result.schema.json",
+     ("codeconvert-evaluation-report", "3.0"): "evaluation-report-3.0.schema.json",
+     ("codeconvert-evaluation-report", "3.1"): "evaluation-report-3.1.schema.json",
++    ("codeconvert-evaluation-report", "3.2"): "evaluation-report-3.2.schema.json",
+ }
+ 
+ SUPPORTED_KINDS = {kind for kind, _version in SCHEMA_BY_KIND_VERSION}
+diff --git a/packages/evaluation-core/evaluation_core/report_builder.py b/packages/evaluation-core/evaluation_core/report_builder.py
+index 1a39ed1..e17175d 100644
+--- a/packages/evaluation-core/evaluation_core/report_builder.py
++++ b/packages/evaluation-core/evaluation_core/report_builder.py
+@@ -12,6 +12,37 @@ _DIMENSION_LABELS = {
+ }
+ 
+ 
++def mark_build_only_report(
++    report: dict[str, Any],
++    source_bundle: dict[str, Any] | None,
++    target_bundle: dict[str, Any] | None,
++) -> dict[str, Any]:
++    """Keep build evidence separate from unperformed sample execution."""
++    def verdict(bundle: dict[str, Any] | None) -> str:
++        build = (bundle or {}).get("build") or {}
++        exit_code = build.get("exitCode")
++        if build.get("status") == "completed" and exit_code == 0:
++            return "passed"
++        if build.get("status") == "failed" and isinstance(exit_code, int) and exit_code != 0:
++            return "failed"
++        return "inconclusive"
++
++    report["schemaVersion"] = "3.2"
++    report["evaluationMode"] = "build-only"
++    report["buildAssessment"] = {
++        "source": verdict(source_bundle), "target": verdict(target_bundle),
++    }
++    report["comparisonRef"] = None
++    for role in ("source", "target"):
++        report["runs"][role]["execution"]["performed"] = False
++    report["outcome"].update({
++        "runVerdict": "not-evaluated", "codeVerdict": "inconclusive",
++        "behaviorVerdict": "inconclusive",
++        "evidenceCoverage": summarize_evidence_coverage({}),
++    })
++    return report
++
++
+ def summarize_evidence_coverage(dimensions: dict[str, Any]) -> dict[str, Any]:
+     applicable = sum(1 for item in dimensions.values() if item.get("applicable"))
+     observed = sum(
+@@ -172,7 +203,7 @@ def render_evaluation_report_markdown(
+     This renderer is intentionally pure: it does not inspect a workspace or
+     infer new verdicts. JSON remains the machine contract and source of truth.
+     """
+-    if report.get("schemaVersion") in ("3.0", "3.1"):
++    if report.get("schemaVersion") in ("3.0", "3.1", "3.2"):
+         return _render_evaluation_report_3_markdown(report, comparison)
+     return _render_evaluation_report_2_markdown(report, comparison)
+ 
+@@ -343,6 +374,15 @@ def _render_evaluation_report_3_markdown(
+         "",
+     ]
+ 
++    if report.get("evaluationMode") == "build-only":
++        assessment = report.get("buildAssessment") or {}
++        lines.extend([
++            "## Build Only", "",
++            f"- Source build: `{_md(assessment.get('source'))}`",
++            f"- Target build: `{_md(assessment.get('target'))}`",
++            "- Sample execution was not requested; functionality is UNVERIFIED.", "",
++        ])
++
+     for role in ("source", "target"):
+         role_run = runs.get(role) or {}
+         runtime = role_run.get("runtime") or {}
+diff --git a/packages/evaluation-core/evaluation_core/tests/test_contract_manifest.py b/packages/evaluation-core/evaluation_core/tests/test_contract_manifest.py
+index 3228da4..37468b3 100644
+--- a/packages/evaluation-core/evaluation_core/tests/test_contract_manifest.py
++++ b/packages/evaluation-core/evaluation_core/tests/test_contract_manifest.py
+@@ -30,7 +30,7 @@ def test_manifest_reports_the_four_official_contract_versions():
+     assert manifest["contractSetHash"].startswith("sha256:")
+     assert manifest["schemas"] == {
+         "AgentRunRequest": {
+-            "schemaVersion": "1.1",
++            "schemaVersion": "1.2",
+             "sha256": manifest["schemas"]["AgentRunRequest"]["sha256"],
+         },
+         "EvidenceBundle": {
+@@ -38,7 +38,7 @@ def test_manifest_reports_the_four_official_contract_versions():
+             "sha256": manifest["schemas"]["EvidenceBundle"]["sha256"],
+         },
+         "EvaluationReport": {
+-            "schemaVersion": "3.1",
++            "schemaVersion": "3.2",
+             "sha256": manifest["schemas"]["EvaluationReport"]["sha256"],
+         },
+         "BatchProgress": {
+@@ -98,7 +98,7 @@ def test_manifest_rejects_a_missing_official_schema(tmp_path):
+ 
+ def test_manifest_rejects_an_official_schema_without_a_constant_version(tmp_path):
+     contracts = _copy_contracts(tmp_path / "contracts")
+-    path = contracts / "agent-run-request-1.1.schema.json"
++    path = contracts / "agent-run-request-1.2.schema.json"
+     schema = json.loads(path.read_text(encoding="utf-8"))
+     del schema["properties"]["schemaVersion"]["const"]
+     path.write_text(json.dumps(schema), encoding="utf-8")
+@@ -123,4 +123,4 @@ def test_manifest_verification_returns_a_defensive_copy():
+     verified = verify_contract_set_manifest(manifest)
+     verified["schemas"]["AgentRunRequest"]["schemaVersion"] = "changed"
+ 
+-    assert manifest["schemas"]["AgentRunRequest"]["schemaVersion"] == "1.1"
++    assert manifest["schemas"]["AgentRunRequest"]["schemaVersion"] == "1.2"
+diff --git a/packages/evaluation-core/evaluation_core/tests/test_evaluation_contracts.py b/packages/evaluation-core/evaluation_core/tests/test_evaluation_contracts.py
+index 04b18be..0b9f05f 100644
+--- a/packages/evaluation-core/evaluation_core/tests/test_evaluation_contracts.py
++++ b/packages/evaluation-core/evaluation_core/tests/test_evaluation_contracts.py
+@@ -71,6 +71,39 @@ def test_minimal_agent_run_request_fixture_validates():
+     _validate_fixture("agent-run-request.schema.json", "minimal-agent-run-request.json")
+ 
+ 
++def test_build_only_contract_fixtures_validate():
++    _validate_fixture("agent-run-request-1.2.schema.json", "minimal-agent-run-request-1.2.json")
++    _validate_fixture("evaluation-report-3.2.schema.json", "build-only-report-3.2.json")
++
++
++@pytest.mark.parametrize("invalid_claim", ["none", "execution", "behavior", "comparison", "coverage", "missing-assessment"])
++def test_build_only_report_contract_rejects_behavior_claims(invalid_claim):
++    schema_name = "evaluation-report-3.2.schema.json"
++    report = _read_json(CONTRACTS_DIR / "fixtures" / "build-only-report-3.2.json")
++    report["schemaVersion"] = "3.2"
++    report["evaluationMode"] = "build-only"
++    report["buildAssessment"] = {"source": "passed", "target": "failed"}
++    report["comparisonRef"] = None
++    report["outcome"].update(runVerdict="not-evaluated", codeVerdict="inconclusive", behaviorVerdict="inconclusive")
++    for run in report["runs"].values():
++        run["execution"]["performed"] = False
++    if invalid_claim == "execution":
++        report["runs"]["source"]["execution"]["performed"] = True
++    elif invalid_claim == "behavior":
++        report["outcome"]["behaviorVerdict"] = "matched"
++    elif invalid_claim == "comparison":
++        report["comparisonRef"] = "comparison/result.json"
++    elif invalid_claim == "coverage":
++        report["outcome"]["evidenceCoverage"]["matchedDimensions"] = 1
++    elif invalid_claim == "missing-assessment":
++        report.pop("buildAssessment")
++    if invalid_claim == "none":
++        _validator(schema_name).validate(report)
++    else:
++        with pytest.raises(jsonschema.ValidationError):
++            _validator(schema_name).validate(report)
++
++
+ def test_minimal_baseline_reference_fixture_validates():
+     _validate_fixture(
+         "baseline-reference.schema.json",
+diff --git a/packages/evaluation-contracts/agent-run-request-1.2.schema.json b/packages/evaluation-contracts/agent-run-request-1.2.schema.json
+new file mode 100644
+index 0000000..0c0380a
+--- /dev/null
++++ b/packages/evaluation-contracts/agent-run-request-1.2.schema.json
+@@ -0,0 +1,162 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://codeconvert.local/contracts/evaluation/agent-run-request-1.2.schema.json",
++  "title": "CodeConvert AgentRunRequest 1.2 (Build Only)",
++  "type": "object",
++  "additionalProperties": false,
++  "required": [
++    "schemaVersion",
++    "kind",
++    "jobId",
++    "caseId",
++    "runRole",
++    "manifest",
++    "files",
++    "inputProfile",
++    "baselineReference",
++    "runtime"
++  ],
++  "properties": {
++    "schemaVersion": {
++      "const": "1.2"
++    },
++    "kind": {
++      "const": "codeconvert-agent-run-request"
++    },
++    "jobId": {
++      "type": "string",
++      "minLength": 1
++    },
++    "caseId": {
++      "type": "string",
++      "minLength": 1
++    },
++    "runRole": {
++      "$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/runRole"
++    },
++    "manifest": {
++      "$ref": "#/$defs/manifest"
++    },
++    "files": {
++      "type": "array",
++      "minItems": 1,
++      "items": {
++        "$ref": "#/$defs/file"
++      }
++    },
++    "inputProfile": {
++      "oneOf": [
++        {"$ref": "https://codeconvert.local/contracts/evaluation/input-profile.schema.json"},
++        {"$ref": "https://codeconvert.local/contracts/evaluation/input-profile-1.1.schema.json"}
++      ]
++    },
++    "baselineReference": {
++      "$ref": "https://codeconvert.local/contracts/evaluation/baseline-reference.schema.json"
++    },
++    "runtime": {
++      "$ref": "#/$defs/runtime"
++    },
++    "runId": {
++      "type": "string",
++      "minLength": 1
++    }
++  },
++  "$defs": {
++    "command": {
++      "oneOf": [
++        {
++          "type": "string",
++          "minLength": 1
++        },
++        {
++          "type": "array",
++          "minItems": 1,
++          "items": {
++            "type": "string"
++          }
++        }
++      ]
++    },
++    "manifest": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["evaluationMode", "buildCommand"],
++      "properties": {
++        "evaluationMode": {"const": "build-only"},
++        "buildCommand": {
++          "$ref": "#/$defs/command"
++        },
++        "timeoutSeconds": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 3600
++        }
++      }
++    },
++    "file": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": [
++        "path",
++        "contentBase64"
++      ],
++      "properties": {
++        "path": {
++          "type": "string",
++          "minLength": 1
++        },
++        "contentBase64": {
++          "type": "string",
++          "minLength": 1
++        }
++      }
++    },
++    "runtime": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": [
++        "os",
++        "arch",
++        "snapshot",
++        "selectedRunner"
++      ],
++      "properties": {
++        "os": {
++          "enum": [
++            "windows",
++            "linux",
++            "macos"
++          ]
++        },
++        "arch": {
++          "enum": [
++            "x64",
++            "x86",
++            "arm64",
++            "arm",
++            "mips"
++          ]
++        },
++        "snapshot": {
++          "type": "string",
++          "minLength": 1
++        },
++        "selectedRunner": {
++          "type": "string",
++          "minLength": 1
++        }
++      }
++    }
++  },
++  "allOf": [{
++    "if": {"properties": {"manifest": {"required": ["evaluationMode"], "properties": {"evaluationMode": {"const": "build-only"}}}}},
++    "then": {"properties": {"inputProfile": {
++      "not": {"required": ["functionalProfile"]},
++      "properties": {
++        "argv": {"maxItems": 0}, "stdin": {"type": "null"},
++        "comparisonPolicy": {"maxProperties": 0},
++        "observationPolicy": {"required": ["dimensions"], "properties": {"dimensions": {"maxItems": 0}}}
++      }
++    }}}
++  }]
++}
+diff --git a/packages/evaluation-contracts/evaluation-report-3.2.schema.json b/packages/evaluation-contracts/evaluation-report-3.2.schema.json
+new file mode 100644
+index 0000000..b8b57fb
+--- /dev/null
++++ b/packages/evaluation-contracts/evaluation-report-3.2.schema.json
+@@ -0,0 +1,245 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://codeconvert.local/contracts/evaluation/evaluation-report-3.2.schema.json",
++  "title": "CodeConvert EvaluationReport 3.2 (Build Only)",
++  "type": "object",
++  "additionalProperties": false,
++  "required": [
++    "schemaVersion", "kind", "jobId", "caseId", "jobStatus", "jobPhase",
++    "runs", "comparisonRef", "outcome", "artifacts", "createdAt", "evaluationMode", "buildAssessment"
++  ],
++  "properties": {
++    "schemaVersion": {"const": "3.2"},
++    "kind": {"const": "codeconvert-evaluation-report"},
++    "jobId": {"type": "string", "minLength": 1},
++    "caseId": {"type": "string", "minLength": 1},
++    "jobStatus": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/jobStatus"},
++    "jobPhase": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/jobPhase"},
++    "runs": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["source", "target"],
++      "properties": {
++        "source": {"$ref": "#/$defs/sourceRun"},
++        "target": {"$ref": "#/$defs/targetRun"}
++      }
++    },
++    "comparisonRef": {
++      "oneOf": [
++        {"type": "string", "minLength": 1},
++        {"type": "null"}
++      ]
++    },
++    "evaluationMode": {"const": "build-only"},
++    "buildAssessment": {"$ref": "#/$defs/buildAssessment"},
++    "outcome": {"$ref": "#/$defs/outcome"},
++    "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifactRef"}},
++    "createdAt": {"type": "string", "format": "date-time"},
++    "isolation": {"oneOf": [{"$ref": "#/$defs/isolation"}, {"type": "null"}]}
++  },
++  "$defs": {
++    "buildAssessment": {
++      "type": "object", "additionalProperties": false,
++      "required": ["source", "target"],
++      "properties": {
++        "source": {"enum": ["passed", "failed", "inconclusive"]},
++        "target": {"enum": ["passed", "failed", "inconclusive"]}
++      }
++    },
++    "failure": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["type", "category", "reason"],
++      "properties": {
++        "type": {"type": "string", "minLength": 1},
++        "category": {"enum": ["code", "behavior", "evidence", "policy", "environment"]},
++        "reason": {"type": "string", "minLength": 1}
++      }
++    },
++    "lifecycleStep": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["status", "attempts", "failure"],
++      "properties": {
++        "status": {"enum": ["PASSED", "FAILED", "SKIPPED"]},
++        "attempts": {"type": "integer", "minimum": 0},
++        "failure": {"oneOf": [{"$ref": "#/$defs/failure"}, {"type": "null"}]}
++      }
++    },
++    "runtime": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["os", "arch", "artifactLanguage"],
++      "properties": {
++        "os": {"type": "string", "minLength": 1},
++        "arch": {"type": "string", "minLength": 1},
++        "artifactLanguage": {"type": "string", "minLength": 1}
++      }
++    },
++    "runner": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["runnerId", "provider", "vmName", "baselineSnapshot"],
++      "properties": {
++        "runnerId": {"type": "string", "minLength": 1},
++        "provider": {"type": "string", "minLength": 1},
++        "vmName": {"type": "string", "minLength": 1},
++        "baselineSnapshot": {"type": "string", "minLength": 1}
++      }
++    },
++    "execution": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["performed", "evidenceBundleRef"],
++      "properties": {
++        "performed": {"type": "boolean"},
++        "evidenceBundleRef": {"type": ["string", "null"]}
++      }
++    },
++    "lifecycle": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["preflight", "cleanup", "contaminated", "environmentStatus", "runnerStateAfter"],
++      "properties": {
++        "preflight": {"$ref": "#/$defs/lifecycleStep"},
++        "cleanup": {"$ref": "#/$defs/lifecycleStep"},
++        "contaminated": {"type": "boolean"},
++        "environmentStatus": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/environmentStatus"},
++        "runnerStateAfter": {
++          "oneOf": [
++            {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/runnerStateAfter"},
++            {"type": "null"}
++          ]
++        }
++      }
++    },
++    "roleRun": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["runRole", "runtime", "runner", "execution", "lifecycle", "failure"],
++      "properties": {
++        "runRole": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/runRole"},
++        "runtime": {"$ref": "#/$defs/runtime"},
++        "runner": {"oneOf": [{"$ref": "#/$defs/runner"}, {"type": "null"}]},
++        "execution": {"$ref": "#/$defs/execution"},
++        "lifecycle": {"$ref": "#/$defs/lifecycle"},
++        "failure": {"oneOf": [{"$ref": "#/$defs/failure"}, {"type": "null"}]}
++      }
++    },
++    "sourceRun": {
++      "allOf": [
++        {"$ref": "#/$defs/roleRun"},
++        {"type": "object", "properties": {"runRole": {"const": "source"}}}
++      ]
++    },
++    "targetRun": {
++      "allOf": [
++        {"$ref": "#/$defs/roleRun"},
++        {"type": "object", "properties": {"runRole": {"const": "target"}}}
++      ]
++    },
++    "evidenceCoverage": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": [
++        "applicableDimensions",
++        "observedDimensions",
++        "matchedDimensions",
++        "mismatchedDimensions",
++        "inconclusiveDimensions",
++        "coverageRatio"
++      ],
++      "properties": {
++        "applicableDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
++        "observedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
++        "matchedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
++        "mismatchedDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
++        "inconclusiveDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
++        "sufficientDimensions": {"type": "integer", "minimum": 0, "maximum": 5},
++        "insufficiencyReasons": {"type": "array", "items": {"type": "string", "minLength": 1}},
++        "coverageRatio": {"type": "number", "minimum": 0, "maximum": 1}
++      }
++    },
++    "outcome": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": [
++        "runVerdict", "codeVerdict", "behaviorVerdict", "environmentStatus",
++        "evidenceCoverage", "failure", "verdictReason"
++      ],
++      "properties": {
++        "runVerdict": {"const": "not-evaluated"},
++        "codeVerdict": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/codeVerdict"},
++        "behaviorVerdict": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/behaviorVerdict"},
++        "environmentStatus": {"$ref": "https://codeconvert.local/contracts/evaluation/enums.schema.json#/$defs/environmentStatus"},
++        "evidenceCoverage": {"$ref": "#/$defs/evidenceCoverage"},
++        "failure": {"oneOf": [{"$ref": "#/$defs/failure"}, {"type": "null"}]},
++        "verdictReason": {"type": "string", "minLength": 1}
++      }
++    },
++    "artifactRef": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["kind", "path", "digest"],
++      "properties": {
++        "kind": {"enum": ["input-profile", "source-bundle", "target-bundle", "comparison", "report", "raw-evidence"]},
++        "path": {"type": "string", "minLength": 1},
++        "digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"}
++      }
++    },
++    "isolationAlarm": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["code", "message"],
++      "properties": {
++        "code": {"type": "string", "minLength": 1},
++        "declaredPolicy": {"type": "string"},
++        "observedClass": {"type": "string"},
++        "target": {"type": "string"},
++        "message": {"type": "string", "minLength": 1}
++      }
++    },
++    "isolation": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["permitted", "gateReasons", "consistent", "alarms"],
++      "properties": {
++        "networkMode": {"type": "string"},
++        "egressPolicy": {"type": "string"},
++        "blockedRanges": {"type": "array", "items": {"type": "string"}},
++        "allowedRanges": {"type": "array", "items": {"type": "string"}},
++        "verifiedBy": {"type": "string"},
++        "verifiedAt": {"type": "string"},
++        "verificationMethod": {"type": "string"},
++        "permitted": {"type": "boolean"},
++        "gateReasons": {"type": "array", "items": {"type": "string"}},
++        "consistent": {"type": "boolean"},
++        "alarms": {"type": "array", "items": {"$ref": "#/$defs/isolationAlarm"}}
++      }
++    }
++  },
++  "allOf": [{
++    "if": {"required": ["evaluationMode"], "properties": {"evaluationMode": {"const": "build-only"}}},
++    "then": {
++      "required": ["buildAssessment"],
++      "properties": {
++        "comparisonRef": {"type": "null"},
++        "runs": {"properties": {
++          "source": {"properties": {"execution": {"properties": {"performed": {"const": false}}}}},
++          "target": {"properties": {"execution": {"properties": {"performed": {"const": false}}}}}
++        }},
++        "outcome": {"properties": {
++          "runVerdict": {"const": "not-evaluated"}, "codeVerdict": {"const": "inconclusive"},
++          "behaviorVerdict": {"const": "inconclusive"},
++          "evidenceCoverage": {"properties": {
++            "applicableDimensions": {"const": 0}, "observedDimensions": {"const": 0},
++            "matchedDimensions": {"const": 0}, "mismatchedDimensions": {"const": 0},
++            "inconclusiveDimensions": {"const": 0}, "sufficientDimensions": {"const": 0},
++            "coverageRatio": {"const": 0}
++          }}
++        }},
++        "artifacts": {"items": {"not": {"properties": {"kind": {"const": "comparison"}}, "required": ["kind"]}}}
++      }
++    }
++  }]
++}
+diff --git a/packages/evaluation-contracts/fixtures/minimal-agent-run-request-1.2.json b/packages/evaluation-contracts/fixtures/minimal-agent-run-request-1.2.json
+new file mode 100644
+index 0000000..09f054d
+--- /dev/null
++++ b/packages/evaluation-contracts/fixtures/minimal-agent-run-request-1.2.json
+@@ -0,0 +1,50 @@
++{
++  "schemaVersion": "1.2",
++  "kind": "codeconvert-agent-run-request",
++  "jobId": "eval-safe-contract",
++  "caseId": "safe-contract-fixture",
++  "runRole": "source",
++  "manifest": {
++    "evaluationMode": "build-only",
++    "buildCommand": ["python", "-m", "py_compile", "main.py"],
++    "timeoutSeconds": 30
++  },
++  "files": [
++    {
++      "path": "main.py",
++      "contentBase64": "cHJpbnQoJ29rJyk="
++    }
++  ],
++  "inputProfile": {
++    "schemaVersion": "1.0",
++    "kind": "codeconvert-input-profile",
++    "profileId": "safe-contract-fixture",
++    "argv": [],
++    "stdin": null,
++    "environment": {},
++    "workingDirectory": "workspace",
++    "timeoutSeconds": 30,
++    "fixtures": [],
++    "observationPolicy": {"dimensions": []},
++    "comparisonPolicy": {}
++  },
++  "baselineReference": {
++    "schemaVersion": "1.0",
++    "kind": "codeconvert-baseline-reference",
++    "artifactHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
++    "inputProfileHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
++    "artifactLanguage": "python",
++    "os": "windows",
++    "arch": "x64",
++    "snapshot": "safe-test-snapshot",
++    "toolchainFingerprint": {},
++    "collectorVersion": "1.0.0",
++    "agentVersion": "0.3.0"
++  },
++  "runtime": {
++    "os": "windows",
++    "arch": "x64",
++    "snapshot": "safe-test-snapshot",
++    "selectedRunner": "windows-vm-agent-x64"
++  }
++}
+diff --git a/packages/evaluation-contracts/fixtures/build-only-report-3.2.json b/packages/evaluation-contracts/fixtures/build-only-report-3.2.json
+new file mode 100644
+index 0000000..ef56da0
+--- /dev/null
++++ b/packages/evaluation-contracts/fixtures/build-only-report-3.2.json
+@@ -0,0 +1,72 @@
++{
++  "schemaVersion": "3.2",
++  "evaluationMode": "build-only",
++  "buildAssessment": {"source": "passed", "target": "passed"},
++  "kind": "codeconvert-evaluation-report",
++  "jobId": "eval-same-clean",
++  "caseId": "safe-same-clean",
++  "jobStatus": "COMPLETED",
++  "jobPhase": "FINISHED",
++  "runs": {
++    "source": {
++      "runRole": "source",
++      "runtime": {"os": "windows", "arch": "x64", "artifactLanguage": "cpp"},
++      "runner": {
++        "runnerId": "windows-vm-agent-x64",
++        "provider": "vmware-workstation",
++        "vmName": "windows-eval",
++        "baselineSnapshot": "CC-WinEval-RC2"
++      },
++      "execution": {"performed": false, "evidenceBundleRef": "evidence/source.json"},
++      "lifecycle": {
++        "preflight": {"status": "PASSED", "attempts": 1, "failure": null},
++        "cleanup": {"status": "PASSED", "attempts": 1, "failure": null},
++        "contaminated": false,
++        "environmentStatus": "clean",
++        "runnerStateAfter": "READY"
++      },
++      "failure": null
++    },
++    "target": {
++      "runRole": "target",
++      "runtime": {"os": "windows", "arch": "x64", "artifactLanguage": "python"},
++      "runner": {
++        "runnerId": "windows-vm-agent-x64",
++        "provider": "vmware-workstation",
++        "vmName": "windows-eval",
++        "baselineSnapshot": "CC-WinEval-RC2"
++      },
++      "execution": {"performed": false, "evidenceBundleRef": "evidence/target.json"},
++      "lifecycle": {
++        "preflight": {"status": "PASSED", "attempts": 1, "failure": null},
++        "cleanup": {"status": "PASSED", "attempts": 1, "failure": null},
++        "contaminated": false,
++        "environmentStatus": "clean",
++        "runnerStateAfter": "READY"
++      },
++      "failure": null
++    }
++  },
++  "comparisonRef": null,
++  "outcome": {
++    "runVerdict": "not-evaluated",
++    "codeVerdict": "inconclusive",
++    "behaviorVerdict": "inconclusive",
++    "environmentStatus": "clean",
++    "evidenceCoverage": {
++      "applicableDimensions": 0,
++      "observedDimensions": 0,
++      "matchedDimensions": 0,
++      "mismatchedDimensions": 0,
++      "inconclusiveDimensions": 0,
++      "coverageRatio": 0.0
++    },
++    "failure": null,
++    "verdictReason": "Build-only evaluation: sample execution was not requested; functionality is UNVERIFIED."
++  },
++  "artifacts": [
++    {"kind": "source-bundle", "path": "evidence/source.json", "digest": null},
++    {"kind": "target-bundle", "path": "evidence/target.json", "digest": null}
++  ],
++  "createdAt": "2026-07-14T00:00:01Z"
++}

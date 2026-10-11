@@ -83,6 +83,50 @@ def test_summarize_evidence_coverage_empty_output_is_insufficient_not_matched():
     ]
 
 
+def test_conclusive_label_without_observation_is_not_sufficient():
+    from evaluation_core.report_builder import summarize_evidence_coverage
+
+    coverage = summarize_evidence_coverage({
+        "output": {"status": "matched", "applicable": True, "observed": False},
+        "filesystem": {"status": "matched", "applicable": False, "observed": True},
+    })
+    assert coverage["applicableDimensions"] == 1
+    assert coverage["observedDimensions"] == 0
+    assert coverage["matchedDimensions"] == 0
+    assert coverage["sufficientDimensions"] == 0
+    assert coverage["inconclusiveDimensions"] == 1
+    assert coverage["insufficiencyReasons"] == [
+        "output: matched — insufficient to decide this dimension",
+    ]
+
+
+@pytest.mark.parametrize("version", ["2.0", "3.0", "3.2"])
+def test_markdown_shows_comparison_scope_and_insufficiency_reasons(version):
+    from evaluation_core.report_builder import render_evaluation_report_markdown
+
+    coverage = {
+        "applicableDimensions": 1, "observedDimensions": 0,
+        "matchedDimensions": 0, "mismatchedDimensions": 0,
+        "inconclusiveDimensions": 1, "sufficientDimensions": 0,
+        "coverageRatio": 0.0,
+        "insufficiencyReasons": ["output: inconclusive — insufficient to decide this dimension"],
+    }
+    if version == "2.0":
+        report = {"schemaVersion": version, "evidenceCoverage": coverage}
+    else:
+        report = _load_fixture("same-runner-report-3.0.json" if version == "3.0" else "build-only-report-3.2.json")
+        report["outcome"]["evidenceCoverage"] = coverage
+    markdown = render_evaluation_report_markdown(report, None)
+    assert "Conclusive observed dimensions: 0." in markdown
+    assert "input delivery, the frozen execution path" in markdown
+    assert "program-versus-driver output provenance, or network isolation" in markdown
+    assert "- output: inconclusive — insufficient to decide this dimension" in markdown
+    if version == "3.2":
+        assert "## Build Only" in markdown
+    if version == "2.0":
+        assert "No differences were recorded in the available comparison evidence." in markdown
+
+
 def _make_environment(*, contaminated=False, cleanup_passed=True, runner_state="READY") -> dict:
     from evaluation_core.report_builder import build_environment_section
 

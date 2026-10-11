@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/job-annotation.schema.json",
+  "title": "JobAnnotation 1.0", "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "jobId", "annotationId", "author", "reason", "note", "supersedes", "createdAt", "originalVerdictUnchanged"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"}, "kind": {"const": "codeconvert-job-annotation"},
+    "jobId": {"type": "string", "minLength": 1}, "annotationId": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "author": {"type": "string", "minLength": 1, "maxLength": 128},
+    "reason": {"type": "string", "minLength": 1, "maxLength": 2048}, "note": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "supersedes": {"type": ["string", "null"], "pattern": "^[a-f0-9]{32}$"},
+    "createdAt": {"type": "string", "format": "date-time"}, "originalVerdictUnchanged": {"const": true}
+  }
+}

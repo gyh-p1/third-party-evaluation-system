@@ -1,4 +1,4 @@
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 import json
@@ -25,6 +25,7 @@ async def create_job(
     target_lang: str = Form(..., alias="targetLang"),
     classification: str = Form(..., alias="classification"),
     batch_authorization: str = Form(..., alias="batchAuthorization"),
+    submission_id: str | None = Form(None, alias="submissionId"),
 ):
     if file.filename is None or not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="comparison_capsule.zip is required")
@@ -42,6 +43,7 @@ async def create_job(
             target_lang=target_lang,
             classification=classification_json,
             batch_auth=batch_auth_json,
+            submission_id=submission_id,
         )
         if result.get("jobStatus") == "QUEUED":
             return JSONResponse(status_code=202, content=result)
@@ -54,7 +56,40 @@ async def create_job(
             "action": exc.action,
         }) from exc
     except ControllerBusyError as exc:
-        raise HTTPException(status_code=409, detail="controller_busy") from exc
+        raise HTTPException(status_code=409, detail={"error": "controller_busy", "jobCreated": False,
+            "action": "wait for the active job to finish, then submit manually", "retryAfterSeconds": None}) from exc
+    except ControllerNotReadyError as exc:
+        raise HTTPException(status_code=503, detail="controller_not_ready") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/source-preflights")
+async def create_source_preflight(
+    request: Request, file: UploadFile = File(...),
+    case_id: str = Form(..., alias="caseId"), source_os: str = Form(..., alias="sourceOs"),
+    source_lang: str = Form(..., alias="sourceLang"), classification: str = Form(...),
+    batch_authorization: str = Form(..., alias="batchAuthorization"),
+    submission_id: str | None = Form(None, alias="submissionId"),
+):
+    if file.filename is None or not file.filename.endswith(".zip"):
+        raise HTTPException(status_code=400, detail="source_preflight_capsule.zip is required")
+    try:
+        classification_json, batch_auth_json = json.loads(classification), json.loads(batch_authorization)
+        if not isinstance(classification_json, dict) or not isinstance(batch_auth_json, dict):
+            raise ValueError("classification and batchAuthorization must be JSON objects")
+        result = _job_service(request).submit_comparison_capsule(
+            capsule_bytes=await file.read(), case_id=case_id, target_os=source_os, target_lang=source_lang,
+            classification=classification_json, batch_auth=batch_auth_json, source_preflight=True,
+            submission_id=submission_id,
+        )
+        return JSONResponse(status_code=202 if result.get("jobStatus") == "QUEUED" else 200, content=result)
+    except AdmissionBlockedError as exc:
+        raise HTTPException(status_code=403, detail={"error": "admission_blocked", "blockingReason": exc.blocking_reason,
+            "reason": exc.reason, "action": exc.action}) from exc
+    except ControllerBusyError as exc:
+        raise HTTPException(status_code=409, detail={"error": "controller_busy", "jobCreated": False,
+            "action": "wait for the active job to finish, then submit manually", "retryAfterSeconds": None}) from exc
     except ControllerNotReadyError as exc:
         raise HTTPException(status_code=503, detail="controller_not_ready") from exc
     except ValueError as exc:
@@ -104,6 +139,43 @@ def get_comparison_result(request: Request, job_id: str):
         raise HTTPException(status_code=404, detail="comparison_not_found") from exc
 
 
+@router.get("/jobs/{job_id}/closure")
+def get_job_closure(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_closure(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="closure_not_found") from exc
+
+
+@router.post("/jobs/{job_id}/annotations")
+def append_job_annotation(request: Request, job_id: str, value: dict = Body(...)):
+    try:
+        return _job_service(request).append_annotation(job_id, value)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_not_found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/artifacts/{artifact_path:path}")
+def get_original_artifact(request: Request, job_id: str, artifact_path: str):
+    try:
+        content = _job_service(request).get_original_artifact(job_id, artifact_path)
+        return Response(content=content, media_type="application/octet-stream")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="artifact_not_found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/annotations")
+def get_job_annotations(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_annotations(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_not_found") from exc
+
+
 @router.get("/jobs/{job_id}/functional-assessment")
 def get_functional_assessment(request: Request, job_id: str):
     try:
@@ -124,6 +196,9 @@ def _canonical_state(state: dict) -> dict:
     return {
         "jobId": state.get("job_id"),
         "caseId": state.get("case_id"),
+        "jobKind": state.get("job_kind", "comparison"),
+        "sourceOs": state.get("source_os"), "sourceLang": state.get("source_lang"),
+        "closureBlocked": bool(state.get("closure_blocked")),
         "targetOs": state.get("target_os"),
         "targetLang": state.get("target_lang"),
         "runnerAssignments": state.get("runner_assignments") or {

@@ -15,6 +15,7 @@ import zipfile
 from typing import Any
 
 from evaluation_core.submission_admission import SANCTIONED_CLASSIFIER_SHA256
+from evaluation_core.contract_manifest import compute_contract_set_hash
 
 SANCTIONED = next(iter(SANCTIONED_CLASSIFIER_SHA256))
 
@@ -30,7 +31,7 @@ def valid_batch_authorization(**overrides: Any) -> dict[str, Any]:
                        "noProductionData": True, "confirmation": "placeholder credentials only"},
         "scope": "所有非BLOCKED任务",
         "validUntil": "2030-12-31T23:59:59Z",
-        "contractHash": "sha256:test",
+        "contractHash": compute_contract_set_hash(),
     }
     auth.update(overrides)
     return auth
@@ -51,6 +52,10 @@ def classification_for(capsule_bytes: bytes, *, case_id: str | None = None,
                 tgt = manifest.get("target", {}).get("artifactLanguage", "")
                 direction = f"{src}-to-{tgt}"
                 manifest_case = str(manifest.get("caseId", ""))
+            elif "source_preflight_manifest.json" in names:
+                manifest = json.loads(archive.read("source_preflight_manifest.json"))
+                direction = manifest["conversionDirection"]
+                manifest_case = manifest["caseId"]
             for name in names:
                 normalized = name.replace("\\", "/")
                 if normalized.startswith("source/") and not normalized.endswith("/"):

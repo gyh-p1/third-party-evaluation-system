@@ -23,14 +23,17 @@ def _copy_contracts(destination: Path, *, reverse: bool = False) -> Path:
     return destination
 
 
-def test_manifest_reports_the_four_official_contract_versions():
+def test_manifest_reports_official_contract_versions():
     manifest = build_contract_set_manifest()
 
     assert manifest["contractSetVersion"] == "1.0"
     assert manifest["contractSetHash"].startswith("sha256:")
     assert manifest["schemas"] == {
+        "SourcePreflightReport": {"schemaVersion": "1.0", "sha256": manifest["schemas"]["SourcePreflightReport"]["sha256"]},
+        "SourcePreflightManifest": {"schemaVersion": "1.0", "sha256": manifest["schemas"]["SourcePreflightManifest"]["sha256"]},
+        "JobClosure": {"schemaVersion": "1.0", "sha256": manifest["schemas"]["JobClosure"]["sha256"]},
         "AgentRunRequest": {
-            "schemaVersion": "1.1",
+            "schemaVersion": "1.2",
             "sha256": manifest["schemas"]["AgentRunRequest"]["sha256"],
         },
         "EvidenceBundle": {
@@ -38,7 +41,7 @@ def test_manifest_reports_the_four_official_contract_versions():
             "sha256": manifest["schemas"]["EvidenceBundle"]["sha256"],
         },
         "EvaluationReport": {
-            "schemaVersion": "3.1",
+            "schemaVersion": "3.2",
             "sha256": manifest["schemas"]["EvaluationReport"]["sha256"],
         },
         "BatchProgress": {
@@ -50,6 +53,18 @@ def test_manifest_reports_the_four_official_contract_versions():
         item["sha256"].startswith("sha256:")
         for item in manifest["schemas"].values()
     )
+
+
+def test_implementation_identity_changes_when_only_product_bytes_change(tmp_path):
+    from evaluation_core.implementation_identity import implementation_identity
+    module = tmp_path / "comparison.py"
+    module.write_text("# first implementation\n", encoding="utf-8")
+    before = implementation_identity("testComponent", tmp_path)
+    module.write_text("# second implementation\n", encoding="utf-8")
+    after = implementation_identity("testComponent", tmp_path)
+    assert before["available"] and after["available"]
+    assert before["components"]["testComponent"] != after["components"]["testComponent"]
+    assert before["components"]["evaluationCore"] == after["components"]["evaluationCore"]
 
 
 def test_contract_set_hash_is_independent_of_file_creation_order(tmp_path):
@@ -98,7 +113,7 @@ def test_manifest_rejects_a_missing_official_schema(tmp_path):
 
 def test_manifest_rejects_an_official_schema_without_a_constant_version(tmp_path):
     contracts = _copy_contracts(tmp_path / "contracts")
-    path = contracts / "agent-run-request-1.1.schema.json"
+    path = contracts / "agent-run-request-1.2.schema.json"
     schema = json.loads(path.read_text(encoding="utf-8"))
     del schema["properties"]["schemaVersion"]["const"]
     path.write_text(json.dumps(schema), encoding="utf-8")
@@ -123,4 +138,4 @@ def test_manifest_verification_returns_a_defensive_copy():
     verified = verify_contract_set_manifest(manifest)
     verified["schemas"]["AgentRunRequest"]["schemaVersion"] = "changed"
 
-    assert manifest["schemas"]["AgentRunRequest"]["schemaVersion"] == "1.1"
+    assert manifest["schemas"]["AgentRunRequest"]["schemaVersion"] == "1.2"

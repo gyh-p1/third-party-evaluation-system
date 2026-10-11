@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/job-closure.schema.json",
+  "title": "JobClosure 1.0", "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "jobId", "caseId", "complete", "cleanupConfirmed", "cleanupRecords", "issues", "artifactDigests", "roles", "oracleStatus", "programOutputProvenance", "checkedAt"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"}, "kind": {"const": "codeconvert-job-closure"},
+    "jobId": {"type": "string", "minLength": 1}, "caseId": {"type": "string", "minLength": 1},
+    "complete": {"type": "boolean"}, "cleanupConfirmed": {"type": "boolean"},
+    "cleanupRecords": {"type": "object", "additionalProperties": false, "properties": {
+      "source": {"$ref": "#/$defs/cleanup"}, "target": {"$ref": "#/$defs/cleanup"}
+    }},
+    "issues": {"type": "array", "items": {"type": "string"}},
+    "artifactDigests": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}},
+    "roles": {"type": "object", "additionalProperties": false, "required": ["source"], "properties": {
+      "source": {"$ref": "#/$defs/role"}, "target": {"$ref": "#/$defs/role"}
+    }},
+    "oracleStatus": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "UNVERIFIED", "NOT_APPLICABLE"]},
+    "programOutputProvenance": {"const": "UNVERIFIED"}, "checkedAt": {"type": "string", "format": "date-time"}
+  },
+  "$defs": {"cleanup": {"type": "object", "additionalProperties": false, "required": ["status", "reason"], "properties": {
+    "status": {"enum": ["passed", "failed"]}, "reason": {"type": ["string", "null"]}, "runnerStateAfter": {"type": "string"},
+    "attempts": {"type": "integer", "minimum": 0}, "contaminated": {"type": "boolean"}
+  }}, "role": {"type": "object", "additionalProperties": false, "required": ["build", "execution", "frozenSourceObligations"], "properties": {
+    "build": {"enum": ["passed", "failed", "inconclusive"]}, "execution": {"type": "string"},
+    "frozenSourceObligations": {"enum": ["PASS", "UNVERIFIED", "NOT_APPLICABLE"]}
+  }}},
+  "allOf": [{"if": {"properties": {"complete": {"const": true}}}, "then": {"properties": {
+    "cleanupConfirmed": {"const": true}, "issues": {"maxItems": 0}
+  }}}]
+}

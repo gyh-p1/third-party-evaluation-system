@@ -88,10 +88,17 @@ def artifact_tree_hash(root: Path) -> str:
 
 def _build_manifest(root: Path) -> dict[str, Any]:
     files: list[dict[str, Any]] = []
-    for relative in _STAGING_ROOT_FILES:
+    source_only = (root / "source_preflight_manifest.json").is_file()
+    root_files = ("source_preflight_manifest.json", *_STAGING_ROOT_FILES[1:]) if source_only else _STAGING_ROOT_FILES
+    for relative in root_files:
         path = root / relative
         _require_regular_file(path, owner=relative)
         files.append(_file_record(root, path))
+    for relative in ("classification.json", "batch-authorization.json"):
+        path = root / relative
+        if path.exists():
+            _require_regular_file(path, owner=relative)
+            files.append(_file_record(root, path))
 
     workdir = root / "workdir"
     if not workdir.is_dir() or _is_link_or_reparse(workdir):
@@ -101,7 +108,7 @@ def _build_manifest(root: Path) -> dict[str, Any]:
     files.sort(key=lambda item: item["path"])
 
     roles: dict[str, dict[str, Any]] = {}
-    for role in ("source", "target"):
+    for role in (("source",) if source_only else ("source", "target")):
         role_root = workdir / role
         if not role_root.is_dir() or _is_link_or_reparse(role_root):
             raise StagingIntegrityError(f"staging role directory is missing: {role}")

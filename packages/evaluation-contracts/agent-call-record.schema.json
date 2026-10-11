@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/agent-call-record.schema.json",
+  "title": "AgentCallRecord 1.0", "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "jobId", "caseId", "runRole", "status", "httpStatus", "responseBodyRef", "errorType", "updatedAt"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"}, "kind": {"const": "codeconvert-agent-call-record"},
+    "jobId": {"type": "string", "minLength": 1}, "caseId": {"type": "string", "minLength": 1}, "runRole": {"enum": ["source", "target"]},
+    "status": {"enum": ["PREPARING", "SENDING", "RESPONSE_RECEIVED", "TRANSPORT_ERROR"]},
+    "httpStatus": {"type": ["integer", "null"], "minimum": 100, "maximum": 599},
+    "responseBodyRef": {"enum": [null, "evidence/source-response.body", "evidence/target-response.body"]},
+    "errorType": {"type": ["string", "null"]}, "updatedAt": {"type": "string", "format": "date-time"}
+  }
+}

@@ -21,8 +21,14 @@ CONTRACTS_DIR = (
 )
 
 SCHEMA_BY_KIND_VERSION = {
+    ("codeconvert-source-preflight-report", "1.0"): "source-preflight-report.schema.json",
+    ("codeconvert-job-closure", "1.0"): "job-closure.schema.json",
+    ("codeconvert-source-preflight-manifest", "1.0"): "source-preflight-manifest.schema.json",
+    ("codeconvert-job-annotation", "1.0"): "job-annotation.schema.json",
+    ("codeconvert-agent-call-record", "1.0"): "agent-call-record.schema.json",
     ("codeconvert-agent-run-request", "1.0"): "agent-run-request.schema.json",
     ("codeconvert-agent-run-request", "1.1"): "agent-run-request-1.1.schema.json",
+    ("codeconvert-agent-run-request", "1.2"): "agent-run-request-1.2.schema.json",
     ("codeconvert-input-profile", "1.0"): "input-profile.schema.json",
     ("codeconvert-input-profile", "1.1"): "input-profile-1.1.schema.json",
     ("codeconvert-functional-profile", "1.0"): "functional-profile.schema.json",
@@ -32,6 +38,7 @@ SCHEMA_BY_KIND_VERSION = {
     ("codeconvert-comparison-result", "1.0"): "comparison-result.schema.json",
     ("codeconvert-evaluation-report", "3.0"): "evaluation-report-3.0.schema.json",
     ("codeconvert-evaluation-report", "3.1"): "evaluation-report-3.1.schema.json",
+    ("codeconvert-evaluation-report", "3.2"): "evaluation-report-3.2.schema.json",
 }
 
 SUPPORTED_KINDS = {kind for kind, _version in SCHEMA_BY_KIND_VERSION}

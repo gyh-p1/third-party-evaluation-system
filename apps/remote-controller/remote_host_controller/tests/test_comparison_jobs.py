@@ -15,7 +15,7 @@ from remote_host_controller.tests.admission_helpers import (
     classification_for,
     valid_batch_authorization,
 )
-from remote_host_controller.tests.fakes import FakeVmProvider
+from remote_host_controller.tests.fakes import FakeVmProvider, FakeManagedLifecycle
 from remote_host_controller.tests.fake_agent_client import FakeAgentClient
 
 
@@ -25,7 +25,7 @@ def _comparison_capsule_bytes(*, source_exit: int = 7, target_exit: int = 7,
                               source_fail_build: bool = False,
                               target_fail_launch: bool = False,
                               source_os: str = "windows",
-                              target_os: str = "windows") -> bytes:
+                              target_os: str = "windows", build_only: bool = False) -> bytes:
     comp_manifest = {
         "kind": "codeconvert-comparison-manifest",
         "schemaVersion": "1.0",
@@ -55,6 +55,13 @@ def _comparison_capsule_bytes(*, source_exit: int = 7, target_exit: int = 7,
         "observationPolicy": {"dimensions": ["output"]},
         "comparisonPolicy": {"output": {"stdoutMode": "exact", "stderrMode": "exact"}},
     }
+    if build_only:
+        comp_manifest["evaluationMode"] = "build-only"
+        for role in ("source", "target"):
+            comp_manifest[role].pop("runCommand")
+            comp_manifest[role]["buildCommand"] = ["compile-" + role]
+        input_profile["observationPolicy"]["dimensions"] = []
+        input_profile["comparisonPolicy"] = {}
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, mode="w") as zf:
@@ -153,12 +160,16 @@ def _create_comparison_app(tmp_path: Path, *, agent_client: FakeAgentClient | No
 
     vm_profiles_path = _write_test_profiles(tmp_path)
 
-    return TestClient(create_app(
+    app = create_app(
         jobs_dir=tmp_path / "jobs",
         vm_profiles_path=vm_profiles_path,
         agent_client=agent_client,
         start_background=False,
-    ))
+    )
+    lifecycle = FakeManagedLifecycle()
+    app.state.job_service.vm_lifecycle = lifecycle
+    app.state.job_service.dual_run_orchestrator._vm_lifecycle = lifecycle
+    return TestClient(app)
 
 
 def _write_test_profiles(tmp_path: Path) -> Path:
@@ -189,6 +200,47 @@ linux:
 
 
 # ── Tests ───────────────────────────────────────────────────────────
+
+
+def test_build_only_submission_keeps_admission_gate_and_returns_build_evidence(tmp_path):
+    from remote_host_controller.tests.fake_agent_client import _make_default_run_response
+
+    responses = []
+    for role in ("source", "target"):
+        response = _make_default_run_response(role)
+        response["execution"].update(status="unavailable", exitCode=None, stdout="", durationMs=0)
+        response["observations"] = {
+            name: {"status": "not-applicable", "events": [], "limitations": []}
+            for name in ("output", "filesystem", "processes", "registry", "network")
+        }
+        response["collectorDiagnostics"] = [{
+            "code": "BUILD_ONLY_EXECUTION_SKIPPED", "severity": "info",
+            "dimension": None, "message": "sample execution skipped",
+        }]
+        responses.append(response)
+    agent = FakeAgentClient(source_response=responses[0], target_response=responses[1])
+    client = _create_comparison_app(tmp_path, agent_client=agent)
+    capsule = _comparison_capsule_bytes(build_only=True)
+    request_data = {"caseId": "case-001", "targetOs": "windows", "targetLang": "python",
+                    **admission_data(capsule, case_id="case-001")}
+    blocked_classification = classification_for(capsule, case_id="case-001", admission_status="BLOCKED", blocking_reason="input_error")
+    blocked = client.post("/api/jobs", data={**request_data, "classification": json.dumps(blocked_classification)},
+                          files={"file": ("capsule.zip", capsule, "application/zip")})
+    assert blocked.status_code == 403
+    assert agent.run_calls == []
+    accepted = client.post("/api/jobs", data=request_data, files={"file": ("capsule.zip", capsule, "application/zip")})
+    assert accepted.status_code == 200
+    assert accepted.json()["jobStatus"] == "COMPLETED"
+    job_id = accepted.json()["jobId"]
+    report = client.get("/api/jobs/" + job_id + "/report").json()
+    assert report["evaluationMode"] == "build-only"
+    assert report["buildAssessment"] == {"source": "passed", "target": "passed"}
+    assert report["comparisonRef"] is None
+    assert all(call["manifest"]["evaluationMode"] == "build-only" for call in agent.run_calls)
+    for role in ("source", "target"):
+        bundle = json.loads((tmp_path / "jobs" / job_id / "evidence" / (role + ".json")).read_text(encoding="utf-8"))
+        assert bundle["build"]["exitCode"] == 0
+        assert bundle["execution"]["status"] == "unavailable"
 
 
 def test_job_state_exposes_source_and_target_runner_assignments(tmp_path):
@@ -575,7 +627,7 @@ def test_rejects_capsule_path_escape_without_writing_outside_job(tmp_path):
     )
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "eval capsule contains unsafe paths"
+    assert response.json()["detail"] == "capsule contains ambiguous or unsafe paths"
     assert not (tmp_path / "jobs" / "escaped.txt").exists()
     assert list((tmp_path / "jobs").glob("*")) == []
 
@@ -769,11 +821,14 @@ def test_service_queues_comparison_when_worker_is_available(tmp_path):
     assert state["jobPhase"] == "QUEUED"
     job_dir = service.jobs_dir / result["jobId"]
     request = json.loads((job_dir / "request.json").read_text(encoding="utf-8"))
-    assert request == {
+    assert {key: request[key] for key in ("caseId", "targetOs", "targetLang")} == {
         "caseId": "case-001",
         "targetOs": "windows",
         "targetLang": "python",
     }
+    assert request["controllerIdentity"]["available"]
+    assert request["jobKind"] == "comparison"
+    assert request["submissionIdentity"]["capsuleHash"].startswith("sha256:")
     from remote_host_controller.app.services.job_staging import verify_staging_manifest
 
     verify_staging_manifest(job_dir)
@@ -818,8 +873,9 @@ def test_service_classifies_unexpected_orchestrator_error_as_workflow_error(tmp_
         "phase": "QUEUED",
         "retryable": False,
     }
-    assert not (service.jobs_dir / result["jobId"] / "evaluation_report.json").exists()
-    assert not (service.jobs_dir / result["jobId"] / "evaluation_report.md").exists()
+    report = service.get_report(result["jobId"])
+    assert report["outcome"]["failure"]["type"] == "WORKFLOW_ERROR"
+    assert (service.jobs_dir / result["jobId"] / "evaluation_report.md").is_file()
 
 
 def test_runtime_unavailable_is_preserved_in_a_canonical_report(tmp_path):
@@ -907,7 +963,8 @@ def test_report_persistence_failure_is_reclassified_as_workflow_error(tmp_path):
 
     state = service.get_state(result["jobId"])
     assert result["jobStatus"] == "INFRA_ERROR"
-    assert state["jobPhase"] == "FINISHED"
+    assert state["jobPhase"] == "CLEANING"
+    assert state["closure_blocked"] is True
     assert state["last_error"] == {
         "code": "WORKFLOW_ERROR",
         "message": "safe injected report write failure",
@@ -974,7 +1031,8 @@ def test_controller_failure_report_preserves_already_persisted_evidence_facts(tm
     assert report["runs"]["target"]["execution"]["evidenceBundleRef"] == "evidence/target.json"
     assert report["comparisonRef"] is None
     assert report["runs"]["source"]["execution"]["performed"] is True
-    assert report["runs"]["source"]["lifecycle"]["cleanup"]["status"] == "PASSED"
+    # A registry READY flag does not establish this job's cleanup.
+    assert report["runs"]["source"]["lifecycle"]["cleanup"]["status"] == "FAILED"
     assert [item["kind"] for item in report["artifacts"]] == [
         "input-profile",
         "source-bundle",
@@ -1021,6 +1079,11 @@ def test_controller_failure_after_execution_attempt_reports_cleanup_outcome(
     class AgentFailureAfterAcquire:
         def execute(self, **kwargs):
             kwargs["state"]["jobPhase"] = "RUNNING_SOURCE"
+            kwargs["state"]["acquired_roles"] = ["source"]
+            kwargs["state"]["attempted_roles"] = ["source"]
+            kwargs["state"]["cleanup_records"] = {"source": {"status": "failed" if contaminated else "passed",
+                "runnerStateAfter": runner_state, "attempts": 1, "contaminated": contaminated,
+                "reason": "cleanup failed" if contaminated else None}}
             registry.set_state(
                 profile.id,
                 RunnerLifecycleState(runner_state),
