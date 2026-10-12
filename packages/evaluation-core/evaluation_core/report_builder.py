@@ -81,7 +81,9 @@ def summarize_evidence_coverage(dimensions: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _coverage_notes(coverage: dict[str, Any]) -> list[str]:
+def _coverage_notes(
+    coverage: dict[str, Any], dimensions: dict[str, Any] | None = None,
+) -> list[str]:
     lines = [
         "",
         "Coverage and `sufficientDimensions` count comparison evidence only; they do not verify "
@@ -90,6 +92,31 @@ def _coverage_notes(coverage: dict[str, Any]) -> list[str]:
     ]
     if "sufficientDimensions" in coverage:
         lines.append(f"Conclusive observed dimensions: {_md(coverage['sufficientDimensions'])}.")
+    if dimensions:
+        matched = sum(
+            1 for item in dimensions.values()
+            if item.get("applicable") and item.get("observed") and item.get("status") == "matched"
+        )
+        semantic = sum(
+            1 for item in dimensions.values()
+            if item.get("applicable") and item.get("observed") and item.get("status") == "semantic-match"
+        )
+        lines.extend([
+            f"Configured comparison pass dimensions: {matched + semantic} "
+            f"(matched={matched}; semantic-match={semantic}).",
+            "These are dimension counts, not task counts or full functional coverage. "
+            "Valid matched and semantic_pass cases both pass within their frozen observed scope; "
+            "build, delivery, input validity and oracle coverage remain separate.",
+        ])
+    else:
+        lines.append(
+            "Configured comparison pass subtotal is unavailable without dimension details; "
+            "matchedDimensions counts matched only, so semantic-match counts must not be inferred from coverage."
+        )
+    lines.append(
+        "Code/comparison verdict labels do not replace independent syntax/build assessments, "
+        "actual execution exit/timeout evidence, or the applicable frozen oracle."
+    )
     lines.append("")
     for reason in coverage.get("insufficiencyReasons") or []:
         lines.append(f"- {_md(reason)}")
@@ -265,7 +292,7 @@ def _render_evaluation_report_2_markdown(
             inconclusive=coverage.get("inconclusiveDimensions", 0),
             ratio=_format_ratio(coverage.get("coverageRatio")),
         ),
-        *_coverage_notes(coverage),
+        *_coverage_notes(coverage, dimensions),
         "",
         "## Evidence Matrix",
         "",
@@ -448,8 +475,8 @@ def _render_evaluation_report_3_markdown(
         ),
     ])
 
-    lines.extend(_coverage_notes(coverage))
     dimensions = (comparison or {}).get("dimensions") or {}
+    lines.extend(_coverage_notes(coverage, dimensions))
     if dimensions:
         lines.extend([
             "",

@@ -353,6 +353,13 @@ def compare_output_dimension(
         {"mode": stdout_mode},
         options=options,
     )
+    for diff in stdout_diffs:
+        suffix = diff["path"].removeprefix("stream.")
+        diff["path"] = "execution.stdout." + suffix
+        diff["evidenceRefs"] = [
+            f"{role}/execution/stdout/{ref.removeprefix('stream/')}"
+            for role in ("source", "target") for ref in diff["evidenceRefs"]
+        ]
     diffs.extend(stdout_diffs)
 
     stderr_diffs = compare_streams(
@@ -361,6 +368,13 @@ def compare_output_dimension(
         {"mode": stderr_mode},
         options=options,
     )
+    for diff in stderr_diffs:
+        suffix = diff["path"].removeprefix("stream.")
+        diff["path"] = "execution.stderr." + suffix
+        diff["evidenceRefs"] = [
+            f"{role}/execution/stderr/{ref.removeprefix('stream/')}"
+            for role in ("source", "target") for ref in diff["evidenceRefs"]
+        ]
     diffs.extend(stderr_diffs)
 
     if not diffs and not comparison_incomplete:

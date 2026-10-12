@@ -29,8 +29,15 @@ def render_evidence_layers(job_dir: Path) -> str:
                 manifest = {}
             if not isinstance(manifest, dict):
                 manifest = {}
-            build_status = assess_build(bundle) if manifest.get(role, {}).get("buildCommand") else "UNVERIFIED / build command not supplied"
-            lines.append(f"- {role}: build={build_status}; execution={bundle.get('execution', {}).get('status', 'unavailable')}.")
+            role_manifest = manifest.get(role)
+            build_status = assess_build(bundle) if isinstance(role_manifest, dict) and role_manifest.get("buildCommand") else "UNVERIFIED / build command not supplied"
+            build = bundle.get("build") or {}
+            execution = bundle.get("execution", {})
+            lines.append(
+                f"- {role}: build={build_status}; build.status={build.get('status', 'unavailable')}; "
+                f"build.exitCode={build.get('exitCode')}; execution={execution.get('status', 'unavailable')}; "
+                f"exitCode={execution.get('exitCode')}; timedOut={execution.get('timedOut')}."
+            )
     assessment_path = job_dir / "functional_assessment.json"
     try:
         if assessment_path.is_file():

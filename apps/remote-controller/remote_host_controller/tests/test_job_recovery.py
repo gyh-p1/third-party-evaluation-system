@@ -124,3 +124,30 @@ def test_job_artifact_reads_reject_paths_outside_jobs_dir(tmp_path):
 
     with pytest.raises(FileNotFoundError):
         service.get_report("..")
+
+
+@pytest.mark.parametrize("bad_runner", [{"id": "windows-vm-agent-x64"}, ["windows-vm-agent-x64"], 7])
+def test_recovery_blocks_malformed_runner_identity_without_replay(tmp_path, bad_runner):
+    job_dir = tmp_path / "jobs" / "eval-malformed-runner"
+    job_dir.mkdir(parents=True)
+    original_request = {"caseId": "retained-case", "submissionId": "retained-submission"}
+    (job_dir / "request.json").write_text(json.dumps(original_request), encoding="utf-8")
+    (job_dir / "state.json").write_text(json.dumps({
+        "job_id": job_dir.name, "case_id": "retained-case",
+        "status": "RUNNING", "jobPhase": "RUNNING_SOURCE",
+        "runner_assignments": {"source": bad_runner, "target": None},
+    }), encoding="utf-8")
+    lifecycle = RecoveryLifecycle(EnvironmentOutcome(
+        status="PASSED", attempts=1, contaminated=False, runner_state_after="READY",
+    ))
+    service = JobService(jobs_dir=job_dir.parent, runner_profiles=[], vm_lifecycle=lifecycle)
+
+    service.reconcile_interrupted_jobs()
+
+    final_state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    assert final_state["status"] == "INFRA_ERROR"
+    assert final_state["closure_blocked"] and final_state["cleanup_unknown"]
+    assert service._has_active_job()
+    assert lifecycle.prepare_calls == []
+    assert not (job_dir / "evaluation_report.json").exists()
+    assert json.loads((job_dir / "request.json").read_text(encoding="utf-8")) == original_request

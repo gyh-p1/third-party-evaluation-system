@@ -114,13 +114,28 @@ class JobService:
             if not submission_id.strip() or len(submission_id) > 128:
                 raise ValueError("submissionId must be a nonempty string of at most 128 characters")
             for recorded_path in self.jobs_dir.glob("*/request.json"):
-                recorded = self._load_json(recorded_path)
+                try:
+                    recorded = self._load_json(recorded_path)
+                    if not isinstance(recorded, dict):
+                        raise ValueError("retained acceptance is not an object")
+                except (OSError, ValueError, TypeError) as exc:
+                    raise ControllerBusyError("retained acceptance requires recovery") from exc
                 if recorded.get("submissionId") == submission_id:
                     if recorded.get("submissionIdentity") != submission_identity:
                         raise ValueError("submissionId already refers to different frozen inputs or authorization")
                     state_path = recorded_path.parent / "state.json"
-                    existing = self._load_json(state_path) if state_path.is_file() else {}
-                    return {"jobId": recorded_path.parent.name, "jobStatus": existing.get("status", "RECOVERY_REQUIRED")}
+                    try:
+                        existing = self._load_json(state_path) if state_path.is_file() else {}
+                    except (OSError, ValueError, TypeError):
+                        existing = {}
+                    if not isinstance(existing, dict):
+                        existing = {}
+                    recorded_status = existing.get("status")
+                    try:
+                        recorded_status = JobStatus(recorded_status).value
+                    except (ValueError, TypeError):
+                        recorded_status = "RECOVERY_REQUIRED"
+                    return {"jobId": recorded_path.parent.name, "jobStatus": recorded_status}
         if not self.ready or self._controller_identity()["restartRequired"]:
             raise ControllerNotReadyError("controller_not_ready")
         if self._has_active_job():
@@ -528,11 +543,47 @@ class JobService:
                 self.vm_lifecycle.prepare(profile)
 
         interrupted: list[tuple[Path, dict[str, Any]]] = []
+        # A crash can persist acceptance before state creation. Keep the
+        # submission identity and material intact; never replay it or infer
+        # cleanup from a missing state. Materialize a queryable failure so an
+        # operator can resolve the retained, fail-closed recovery gap.
+        for request_path in self.jobs_dir.glob("*/request.json"):
+            job_dir = request_path.parent
+            if (job_dir / "state.json").is_file():
+                continue
+            try:
+                request = self._load_json(request_path)
+                if not isinstance(request, dict):
+                    raise ValueError("orphaned request is not an object")
+                case_id = request.get("caseId")
+                if not isinstance(case_id, str) or not case_id.strip():
+                    raise ValueError("orphaned request has no case identity")
+            except (OSError, ValueError, TypeError):
+                self._write_log(job_dir, "orphaned request is unreadable or has no identity; recovery remains blocked")
+                continue
+            state = self._build_state(
+                job_id=job_dir.name, case_id=case_id,
+                target_os=request.get("targetOs") or request.get("sourceOs") or "unknown",
+                target_lang=request.get("targetLang") or request.get("sourceLang") or "unknown",
+                runner_assignments={"source": None, "target": None},
+                execution_strategy=None, status=JobStatus.QUEUED,
+                message="orphaned acceptance requires recovery; execution and cleanup are unknown",
+            )
+            state.update({
+                "job_kind": request.get("jobKind", "comparison"),
+                "evaluation_mode": request.get("evaluationMode", "build-and-run"),
+                "cleanup_unknown": True, "closure_blocked": True,
+            })
+            self._save_state(job_dir, state)
+            self._write_log(job_dir, state["message"])
         for state_path in self.jobs_dir.glob("*/state.json"):
             try:
                 state = self._load_json(state_path)
+                if not isinstance(state, dict):
+                    raise ValueError("retained job state is not an object")
                 status = JobStatus(state.get("status"))
-            except (FileNotFoundError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError):
+                self._write_log(state_path.parent, "retained job state is unreadable; recovery remains blocked")
                 continue
             if status not in TERMINAL_STATUSES:
                 interrupted.append((state_path.parent, state))
@@ -544,7 +595,25 @@ class JobService:
                 "Controller restarted before complete comparison evidence was persisted; "
                 "the code was not replayed and the result is inconclusive"
             )
-            assignments = state.get("runner_assignments") or {}
+            assignments = state.get("runner_assignments")
+            if assignments is None:
+                assignments = {}
+            if (
+                not isinstance(assignments, dict)
+                or any(
+                    value is not None and not isinstance(value, str)
+                    for value in (assignments.get("source"), assignments.get("target"))
+                )
+                or (state.get("selected_runner") is not None and not isinstance(state["selected_runner"], str))
+            ):
+                state.update({
+                    "status": JobStatus.INFRA_ERROR.value,
+                    "cleanup_unknown": True, "closure_blocked": True,
+                    "message": "recovery runner assignments invalid; execution and cleanup remain unknown; no replay performed",
+                })
+                self._save_state(job_dir, state)
+                self._write_log(job_dir, state["message"])
+                continue
             legacy_runner = state.get("selected_runner")
             source_id = assignments.get("source") or legacy_runner
             target_id = assignments.get("target") or legacy_runner
@@ -553,7 +622,23 @@ class JobService:
             target_runner = profiles.get(target_id)
             manifest_path = self._manifest_path(job_dir)
             if manifest_path.is_file():
-                comparison_manifest = self._load_json(manifest_path)
+                try:
+                    comparison_manifest = self._load_json(manifest_path)
+                    if not isinstance(comparison_manifest, dict) or any(
+                        not isinstance(comparison_manifest.get(role), dict)
+                        for role in (("source",) if state.get("job_kind") == "source-preflight" else ("source", "target"))
+                    ):
+                        raise ValueError("recovery manifest has invalid role objects")
+                except (OSError, ValueError, TypeError):
+                    state.update({
+                        "status": JobStatus.INFRA_ERROR.value, "closure_blocked": True,
+                        "message": "recovery manifest unreadable; retained acceptance requires recovery; no replay performed",
+                    })
+                    if state.get("jobPhase") != JobPhase.CLEANING.value:
+                        self._persist_phase(job_dir, state, JobPhase.CLEANING)
+                    self._save_state(job_dir, state)
+                    self._write_log(job_dir, state["message"])
+                    continue
             else:
                 comparison_manifest = {
                     "evaluationMode": state.get("evaluation_mode", "build-and-run"),
@@ -584,16 +669,26 @@ class JobService:
             state["last_error"] = failure.to_dict()
             if state.get("jobPhase") != JobPhase.CLEANING.value:
                 self._persist_phase(job_dir, state, JobPhase.CLEANING)
-            report = self._build_controller_failure_report(
-                job_id=state["job_id"],
-                state=state,
-                source_runner=source_runner,
-                target_runner=target_runner,
-                comparison_manifest=comparison_manifest,
-                failure=failure,
-                execution_attempted=bool(state.get("attempted_roles")),
-            )
-            self._persist_failure_report(job_dir, state, report)
+            try:
+                report = self._build_controller_failure_report(
+                    job_id=state["job_id"],
+                    state=state,
+                    source_runner=source_runner,
+                    target_runner=target_runner,
+                    comparison_manifest=comparison_manifest,
+                    failure=failure,
+                    execution_attempted=bool(state.get("attempted_roles")),
+                )
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                state["closure_blocked"] = True
+                state["message"] = "recovery report unavailable: retained inputs are missing or invalid; no replay performed"
+                self._save_state(job_dir, state)
+                self._write_log(job_dir, state["message"])
+                continue
+            if not self._persist_failure_report(job_dir, state, report):
+                state["closure_blocked"] = True
+                self._save_state(job_dir, state)
+                continue
             self._persist_phase(job_dir, state, JobPhase.FINISHED)
             self._write_log(job_dir, reason)
         self.ready = True
@@ -695,7 +790,7 @@ class JobService:
                 job_id=job_id, case_id=state["case_id"], manifest=comparison_manifest,
                 input_profile=self._load_json(job_dir / "input_profile.json"), bundle=bundle,
                 cleanup=state.get("source_cleanup") or {
-                    "status": state.get("cleanup_records", {}).get("source", {}).get("status", "unknown" if state.get("acquired_roles") else "not-started"),
+                    "status": state.get("cleanup_records", {}).get("source", {}).get("status", "unknown" if state.get("cleanup_unknown") or state.get("acquired_roles") else "not-started"),
                     "reason": state.get("cleanup_records", {}).get("source", {}).get("reason"),
                 },
                 failure=failure.message,
@@ -890,8 +985,10 @@ class JobService:
         for state_path in self.jobs_dir.glob("*/state.json"):
             try:
                 state = self._load_json(state_path)
+                if not isinstance(state, dict):
+                    raise ValueError("retained job state is not an object")
                 status = JobStatus(state.get("status"))
-            except (FileNotFoundError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError):
                 return True
             if status not in TERMINAL_STATUSES or state.get("closure_blocked"):
                 return True

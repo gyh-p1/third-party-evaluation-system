@@ -33,10 +33,11 @@ def test_compute_digest_hex_is_lowercase():
     assert all(c in "0123456789abcdef" for c in hex_part)
 
 
-def test_compute_digest_normalizes_newlines_before_hash():
-    from evaluation_core.evidence_builder import compute_digest
+def test_compute_digest_preserves_newlines_separate_from_comparison_text():
+    from evaluation_core.evidence_builder import build_stream_evidence, compute_digest
 
-    assert compute_digest("a\r\nb") == compute_digest("a\nb")
+    assert compute_digest("a\r\nb") != compute_digest("a\nb")
+    assert build_stream_evidence("a\r\nb")["normalizedText"] == build_stream_evidence("a\nb")["normalizedText"]
 
 
 # ── build_stream_evidence ───────────────────────────────────────────

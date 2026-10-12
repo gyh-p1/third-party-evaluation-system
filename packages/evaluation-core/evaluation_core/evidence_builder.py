@@ -6,8 +6,8 @@ from typing import Any
 
 
 def compute_digest(text: str) -> str:
-    normalized = text.replace("\r\n", "\n")
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    """Hash the supplied UTF-8 text bytes without comparison normalization."""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
 
 
@@ -36,7 +36,9 @@ def build_stream_evidence(
         "rawArtifactRef": None,
         "normalizedText": normalized_text,
         "structuredValue": structured_value,
-        "digest": compute_digest(source_for_digest),
+        # Match sizeBytes to the same pre-normalization encoded object. A
+        # byte-capturing producer can replace both with its full-stream facts.
+        "digest": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
         "sizeBytes": len(raw_bytes),
         "truncated": truncated,
         "encoding": encoding,
