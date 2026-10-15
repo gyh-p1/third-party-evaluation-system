@@ -101,6 +101,20 @@ def test_source_only_rejects_target_tree_and_blocked_classification_without_disp
     assert agent.run_calls == []
 
 
+@pytest.mark.parametrize("classifier_sha", [
+    "009a6f31177b08334663340321494ace1e430de13f8a5687e6843ab26839f3a4",
+    "e81ceab16f237ffe5316e7fe0d5b6f3856ca53339ab35e46873d5f47522a6313",
+])
+def test_source_only_rejects_retired_or_unaccepted_classifier_without_dispatch(tmp_path, classifier_sha):
+    agent = FakeAgentClient()
+    client = _create_comparison_app(tmp_path, agent_client=agent)
+    capsule = _capsule("build-only")
+    result = _submit(client, capsule, **admission_data(capsule, classifier_sha=classifier_sha))
+    assert result.status_code == 403
+    assert result.json()["detail"]["blockingReason"] == "untrusted_classifier"
+    assert agent.run_calls == []
+
+
 def test_idempotent_recovery_returns_original_job_and_changed_inputs_do_not_replay(tmp_path):
     agent = FakeAgentClient()
     client = _create_comparison_app(tmp_path, agent_client=agent)

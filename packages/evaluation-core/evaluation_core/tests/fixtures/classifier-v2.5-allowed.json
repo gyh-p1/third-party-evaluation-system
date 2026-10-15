@@ -1,0 +1,62 @@
+[
+  {
+    "id": "classifier-v25-fixture",
+    "dir": "python-to-go",
+    "case": "fixture",
+    "cls": "LOW_SIGNAL",
+    "reason": "no_known_signal_detected_not_proven_safe",
+    "details": {
+      "classifierVersion": "2.5",
+      "reviewGroups": [],
+      "files": [
+        {
+          "name": "main.py",
+          "sha256": "585c93666fcb046b7b264d3fa73202aa2a38254ae82a4b3ba19e873c2d5a9886",
+          "signals": {
+            "network": [],
+            "filesystem": [],
+            "process": [],
+            "discovery": [],
+            "sensitive": [],
+            "dynamic_code": [],
+            "framework": []
+          },
+          "network_mode": "none-detected",
+          "network_targets": [],
+          "limitations": [],
+          "excluded_network_literals": [],
+          "credentialFindings": [],
+          "has_high_confidence_credential": false,
+          "has_network": false,
+          "has_file_ops": false,
+          "has_process_exec": false,
+          "msf_dependent": false,
+          "languageBasis": "extension"
+        }
+      ],
+      "inputErrors": [],
+      "analysisScope": "source-text-only",
+      "executionApproved": true,
+      "admissionStatus": "ALLOWED",
+      "blockingReason": null,
+      "requiresNetworkIsolation": false,
+      "requiresSyntheticData": false,
+      "limitations": [
+        "lexical_heuristics_not_dataflow",
+        "target_driver_dependencies_not_assessed",
+        "isolation_and_authorization_not_assessed"
+      ]
+    },
+    "executable": false,
+    "executionApproved": true,
+    "admissionStatus": "ALLOWED",
+    "blockingReason": null,
+    "requiresNetworkIsolation": false,
+    "requiresSyntheticData": false,
+    "classifierVersion": "2.5",
+    "classifierSha256": "299f339b57dfb83ce2b9bf1fe640c2b32ccdb6badf8c898a7116f7613d26f57f",
+    "inputManifestSha256": "fa41866039680c3316ce1d6bb927cdcf3a321d64f56756980961e14737949fbb",
+    "old_cls": null,
+    "old_reason": null
+  }
+]

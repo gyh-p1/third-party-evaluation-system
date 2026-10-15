@@ -26,7 +26,7 @@ from typing import Any
 # are refused (default-deny); override via JobService config when the sanctioned
 # classifier SHA changes.
 SANCTIONED_CLASSIFIER_SHA256 = frozenset({
-    "009a6f31177b08334663340321494ace1e430de13f8a5687e6843ab26839f3a4",  # v2.4
+    "299f339b57dfb83ce2b9bf1fe640c2b32ccdb6badf8c898a7116f7613d26f57f",  # v2.5
 })
 
 _SUPPORTED_SCOPE = "所有非BLOCKED任务"

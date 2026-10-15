@@ -5,6 +5,7 @@ queues/completes, every blocking reason returns 403 with the machine-readable
 reason, and malformed/missing admission inputs are rejected before any job runs.
 """
 import json
+import pytest
 
 from remote_host_controller.tests.admission_helpers import (
     admission_data,
@@ -38,7 +39,9 @@ def _post(client, capsule, data_extra):
 
 def test_admitted_submission_is_accepted(tmp_path):
     capsule = _comparison_capsule_bytes()
-    resp = _post(_app(tmp_path), capsule, admission_data(capsule, case_id="case-001"))
+    resp = _post(_app(tmp_path), capsule, admission_data(
+        capsule, case_id="case-001",
+        classifier_sha="299f339b57dfb83ce2b9bf1fe640c2b32ccdb6badf8c898a7116f7613d26f57f"))
     assert resp.status_code == 200
     assert resp.json()["jobStatus"] == "COMPLETED"
 
@@ -74,9 +77,14 @@ def test_credential_findings_despite_allowed_is_refused(tmp_path):
     assert resp.json()["detail"]["blockingReason"] == "real_credential_suspected"
 
 
-def test_untrusted_classifier_build_is_refused(tmp_path):
+@pytest.mark.parametrize("classifier_sha", [
+    "deadbeef",
+    "009a6f31177b08334663340321494ace1e430de13f8a5687e6843ab26839f3a4",
+    "e81ceab16f237ffe5316e7fe0d5b6f3856ca53339ab35e46873d5f47522a6313",
+])
+def test_untrusted_classifier_build_is_refused(tmp_path, classifier_sha):
     capsule = _comparison_capsule_bytes()
-    resp = _post(_app(tmp_path), capsule, _blocked_fields(capsule, classifier_sha="deadbeef"))
+    resp = _post(_app(tmp_path), capsule, _blocked_fields(capsule, classifier_sha=classifier_sha))
     assert resp.status_code == 403
     assert resp.json()["detail"]["blockingReason"] == "untrusted_classifier"
 

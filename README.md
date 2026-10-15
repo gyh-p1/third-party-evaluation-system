@@ -121,7 +121,7 @@ runner 名称、快照与就绪状态都可能变化。
 
 - **验收只跑 health-only**：`verify-stack.ps1`（默认 health-only 模式）不提交样本，不受门禁影响，可照常用于确认服务起来。
 - **不要**用 `verify-stack.ps1 -SubmitThreeSystemCapsules` 或 harmless-capsule 提交模式——其内置提交**未**附这两个字段，会被门禁判 422。该脚手架适配新门禁的改造留待后续。
-- **样本提交验收走手动真实流程**：真分类器（钉 SHA v2.4）产出 ALLOWED 分类 + 人工签署的 `batch-authorization.json`，按[提交端规格](../code_convert/docs/stages/stage1/specs/submission-and-batch-authorization.md)与[Controller 适配](../code_convert/references/adapter/controller/remote-controller-adapter.md#提交轮询取证流程本会话实测)组装后提交；另跑一例负例（改源一字节→403 identity_mismatch）确认门禁生效。
+- **样本提交验收走手动真实流程**：真分类器（v2.5，SHA-256 `299f339b57dfb83ce2b9bf1fe640c2b32ccdb6badf8c898a7116f7613d26f57f`）产出 ALLOWED 分类 + 人工签署的 `batch-authorization.json`，按[提交端规格](../code_convert/docs/stages/stage1/specs/submission-and-batch-authorization.md)与[Controller 适配](../code_convert/references/adapter/controller/remote-controller-adapter.md#提交轮询取证流程本会话实测)组装后提交；另跑一例负例（改源一字节→403 identity_mismatch）确认门禁生效。旧分类器或其他字节版本的结果须在新版本下重新分类，不伪改结果身份。
 
 ## 6. 相关文档
 

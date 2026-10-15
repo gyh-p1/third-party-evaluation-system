@@ -2,6 +2,9 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
 import json
+import hashlib
+from pathlib import Path
+import pytest
 
 from evaluation_core.submission_admission import (
     AllowedTask,
@@ -213,9 +216,31 @@ def test_unknown_admission_status_defaults_to_blocked():
     assert decision.blocking_reason == "unknown_status"
 
 
-def test_untrusted_classifier_build_is_blocked():
+def test_only_accepted_v25_classifier_is_trusted():
+    assert SANCTIONED_CLASSIFIER_SHA256 == frozenset({
+        "299f339b57dfb83ce2b9bf1fe640c2b32ccdb6badf8c898a7116f7613d26f57f",
+    })
+
+
+def test_real_v25_classifier_output_is_consumed_without_rewriting_identity():
+    rows = json.loads((Path(__file__).with_name("fixtures") / "classifier-v2.5-allowed.json").read_text(
+        encoding="utf-8"))
+    row = rows[0]
+    task = _task("classifier-v25-fixture", "python-to-go", "fixture",
+                 {"main.py": hashlib.sha256(b"value = 1\n").hexdigest()})
+    assert row["classifierVersion"] == "2.5"
+    assert row["classifierSha256"] == SANCTIONED
+    assert isinstance(admit_single(task, row, _batch_auth(), NOW), AllowedTask)
+
+
+@pytest.mark.parametrize("classifier_sha", [
+    "deadbeef",
+    "009a6f31177b08334663340321494ace1e430de13f8a5687e6843ab26839f3a4",
+    "e81ceab16f237ffe5316e7fe0d5b6f3856ca53339ab35e46873d5f47522a6313",
+])
+def test_untrusted_classifier_build_is_blocked(classifier_sha):
     task = _task()
-    decision = admit_single(task, _row(task, classifier_sha="deadbeef"), _batch_auth(), NOW)
+    decision = admit_single(task, _row(task, classifier_sha=classifier_sha), _batch_auth(), NOW)
     assert isinstance(decision, BlockedTask)
     assert decision.blocking_reason == "untrusted_classifier"
 
