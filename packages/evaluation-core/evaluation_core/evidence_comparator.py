@@ -14,7 +14,8 @@ DEFAULT_NOISE_PATTERNS = (
     "**/.DS_Store", "**/Thumbs.db", "**/desktop.ini",
     "**/__pycache__/**", "**/*.pyc",
 )
-_TEXT_TOKENS = {"temporary-paths", "timestamps", "ephemeral-ports"}
+_DEFAULT_TEXT_TOKENS = frozenset({"temporary-paths", "timestamps", "ephemeral-ports"})
+_TEXT_TOKENS = _DEFAULT_TEXT_TOKENS | {"durations", "process-ids", "memory-addresses", "endpoint-ports"}
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,7 @@ class ComparisonOptions:
         if preset not in ("strict", "noise-tolerant-v1", "noise-tolerant-v2"):
             raise ValueError("unknown comparison preset")
         enabled = preset != "strict"
-        tokens = value.get("text_tokens", sorted(_TEXT_TOKENS) if enabled else [])
+        tokens = value.get("text_tokens", sorted(_DEFAULT_TEXT_TOKENS) if enabled else [])
         patterns = value.get("system_noise_patterns", list(DEFAULT_NOISE_PATTERNS) if enabled else [])
         for name, items in (("text_tokens", tokens), ("system_noise_patterns", patterns)):
             if not isinstance(items, list) or len(items) > 64 or any(
@@ -168,10 +169,17 @@ def _remove_ignored_paths(obj: Any, ignored: list[str]) -> Any:
 # ── TagSeq Abstraction (Reference: TagSeq - API Parameter & Path Abstraction) ──
 
 
-def _tag_dynamic_tokens(text: str, options: ComparisonOptions) -> str:
+def _tag_dynamic_tokens(
+    text: str,
+    options: ComparisonOptions,
+    *,
+    typed_ids: dict[str, dict[str, int]] | None = None,
+) -> str:
     """Apply declared token rules while retaining repeated resource relationships."""
     if not text:
         return ""
+    if typed_ids is None:
+        typed_ids = {}
     # Literal tag-looking output cannot impersonate a generated abstraction.
     text = text.replace("<", "<<")
     if options.workspace_path_pairs:
@@ -199,17 +207,66 @@ def _tag_dynamic_tokens(text: str, options: ComparisonOptions) -> str:
             r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?\b",
             tagger("TIMESTAMP"), text,
         )
-    if "ephemeral-ports" in options.text_tokens:
-        ports: dict[str, int] = {}
+    if "ephemeral-ports" in options.text_tokens or "endpoint-ports" in options.text_tokens:
+        ports: dict[str, int] = typed_ids.setdefault("ENDPOINT_PORT", {}) if "endpoint-ports" in options.text_tokens else {}
 
         def port_tag(match: re.Match[str]) -> str:
             value = match.group(2)
-            if len(value) != 5 or not 49152 <= int(value) <= 65535:
+            minimum = 32768 if "endpoint-ports" in options.text_tokens else 49152
+            if len(value) != 5 or not minimum <= int(value) <= 65535:
                 return match.group(0)
             identity = ports.setdefault(value, len(ports) + 1)
             return f"{match.group(1)}<DYNAMIC_PORT:{identity}>"
 
         text = re.sub(r"\b(port\s*[:=]?\s*)(\d+)\b", port_tag, text, flags=re.IGNORECASE)
+
+    # Additional categories are never preset defaults. Preserve the labels and
+    # units; abstract only values whose meaning the submitted task has accepted.
+    if "durations" in options.text_tokens:
+        text = re.sub(
+            r'''\b((?:duration(?:_ms)?|elapsed(?:_ms)?|scan_ms)\s*["']?\s*[:=]\s*["']?)(\d+(?:\.\d+)?)(?![\d.])(?=$|[^\w.]|(?:ns|us|ms|s)\b)''',
+            lambda match: match.group(1) + "<DURATION>", text, flags=re.IGNORECASE,
+        )
+
+    def typed_value(label: str, base: int):
+        identities = typed_ids.setdefault(label, {})
+
+        def replace(match: re.Match[str]) -> str:
+            value = str(int(match.group(2), base))
+            identity = identities.setdefault(value, len(identities) + 1)
+            return f"{match.group(1)}<{label}:{identity}>"
+
+        return replace
+
+    if "process-ids" in options.text_tokens:
+        text = re.sub(
+            r'''\b((?:pid|process[_ -]?id)\s*["']?\s*[:=]\s*["']?)(\d{1,20})\b''',
+            typed_value("PROCESS_ID", 10), text, flags=re.IGNORECASE,
+        )
+    if "memory-addresses" in options.text_tokens:
+        text = re.sub(
+            r'''\b((?:address|addr|pointer)\s*["']?\s*[:=]\s*["']?)(0[xX][0-9a-fA-F]{1,32})\b''',
+            typed_value("MEMORY_ADDRESS", 16), text, flags=re.IGNORECASE,
+        )
+    if "endpoint-ports" in options.text_tokens:
+        endpoint_ids = typed_ids.setdefault("ENDPOINT_PORT", {})
+
+        def endpoint_tag(match: re.Match[str]) -> str:
+            host, port = match.group(1), match.group(2)
+            if len(port) != 5 or not 32768 <= int(port) <= 65535:
+                return match.group(0)
+            if host.startswith("[") or re.fullmatch(r"[\d.]+", host):
+                try:
+                    ipaddress.ip_address(host.strip("[]"))
+                except ValueError:
+                    return match.group(0)
+            identity = endpoint_ids.setdefault(port, len(endpoint_ids) + 1)
+            return f"{host}:<DYNAMIC_PORT:{identity}>"
+
+        text = re.sub(
+            r"(?<![\w.-])(\[[A-Fa-f0-9:]+\]|localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+):(\d+)\b",
+            endpoint_tag, text, flags=re.IGNORECASE,
+        )
     return text
 
 
@@ -219,6 +276,8 @@ def compare_streams(
     policy: dict[str, Any],
     *,
     options: ComparisonOptions | None = None,
+    source_typed_ids: dict[str, dict[str, int]] | None = None,
+    target_typed_ids: dict[str, dict[str, int]] | None = None,
 ) -> list[dict[str, Any]]:
     options = options or ComparisonOptions()
     mode = _choose_mode(policy)
@@ -240,8 +299,8 @@ def compare_streams(
     if mode == "normalized-text":
         raw_src = source.get("normalizedText", "")
         raw_tgt = target.get("normalizedText", "")
-        src_text = _tag_dynamic_tokens(raw_src, options)
-        tgt_text = _tag_dynamic_tokens(raw_tgt, options)
+        src_text = _tag_dynamic_tokens(raw_src, options, typed_ids=source_typed_ids)
+        tgt_text = _tag_dynamic_tokens(raw_tgt, options, typed_ids=target_typed_ids)
         if src_text != tgt_text:
             diffs.append(build_diff(
                 path="stream.normalizedText",
@@ -320,6 +379,8 @@ def compare_output_dimension(
 
     stdout_mode = policy.get("stdoutMode", "exact")
     stderr_mode = policy.get("stderrMode", "exact")
+    source_typed_ids: dict[str, dict[str, int]] = {}
+    target_typed_ids: dict[str, dict[str, int]] = {}
     if any(
         mode == "exact" and not _valid_digest(execution.get(channel, {}).get("digest"))
         for execution in (source_exec, target_exec)
@@ -350,8 +411,10 @@ def compare_output_dimension(
     stdout_diffs = compare_streams(
         source_exec.get("stdout", {}),
         target_exec.get("stdout", {}),
-        {"mode": stdout_mode},
+        {"mode": stdout_mode, "ignoredJsonPaths": _ignored_json_paths(policy)},
         options=options,
+        source_typed_ids=source_typed_ids,
+        target_typed_ids=target_typed_ids,
     )
     for diff in stdout_diffs:
         suffix = diff["path"].removeprefix("stream.")
@@ -365,8 +428,10 @@ def compare_output_dimension(
     stderr_diffs = compare_streams(
         source_exec.get("stderr", {}),
         target_exec.get("stderr", {}),
-        {"mode": stderr_mode},
+        {"mode": stderr_mode, "ignoredJsonPaths": _ignored_json_paths(policy)},
         options=options,
+        source_typed_ids=source_typed_ids,
+        target_typed_ids=target_typed_ids,
     )
     for diff in stderr_diffs:
         suffix = diff["path"].removeprefix("stream.")

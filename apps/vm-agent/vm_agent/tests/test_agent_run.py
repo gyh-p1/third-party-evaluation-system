@@ -241,6 +241,54 @@ def test_actual_csharp_diagnostic_producer_and_fallback_are_schema_valid(tmp_pat
     assert calls == [["safe-compiler", "Program.cs"], ["safe-program"]]
 
 
+@pytest.mark.parametrize("role", ["source", "target"])
+@pytest.mark.parametrize("dimensions", [["output"], ["output", "processes"]])
+@pytest.mark.parametrize("failure", ["host", "driver"])
+def test_actual_execution_signature_producer_keeps_status_and_raw_streams(
+    tmp_path, monkeypatch, role, dimensions, failure,
+):
+    payload = _canonical_run_payload(job_id="eval-reported-failure", run_role=role)
+    payload["baselineReference"]["artifactLanguage"] = "csharp" if failure == "host" else "ruby"
+    payload["manifest"] = {"buildCommand": ["mock-compiler"], "runCommand": ["python", "run_case.py"]}
+    payload["files"] = [{"path": "run_case.py", "contentBase64": base64.b64encode(b"opaque mock-only fixture").decode("ascii")}]
+    payload["inputProfile"]["observationPolicy"]["dimensions"] = dimensions
+    _refresh_request_hashes(payload)
+    calls = []
+    captured = {}
+
+    def fake_command(command, **kwargs):
+        calls.append(command)
+        if command == ["mock-compiler"]:
+            return {"success": True, "exit_code": 0, "timed_out": False, "duration_ms": 1, "stdout": "", "stderr": ""}
+        driver = (kwargs["cwd"] / "run_case.py").absolute().as_posix()
+        stderr = (
+            "App host version: 8.0.29\n.NET location: Not found\n"
+            "Failed to resolve libhostfxr.dylib [not found]. Error code: 0x80008083\n"
+            if failure == "host" else f'  File "{driver}", line 34\nSyntaxError: unterminated string literal\n'
+        )
+        result = {"success": False, "exit_code": 131 if failure == "host" else 1,
+                  "timed_out": False, "duration_ms": 1, "stdout": "", "stderr": stderr}
+        captured.update(result)
+        return result
+
+    monkeypatch.setattr(agent_main, "_run_command", fake_command)
+    monkeypatch.setattr(agent_main, "run_with_process_evidence", fake_command)
+    monkeypatch.setattr(agent_main, "inspect_build_prerequisites", lambda *args, **kwargs: [])
+    response = _client(tmp_path).post("/run", json=payload)
+
+    assert response.status_code == 200
+    bundle = validate_evaluation_contract(response.json())
+    assert calls == [["mock-compiler"], ["python", "run_case.py"]]
+    assert bundle["build"]["exitCode"] == 0
+    assert bundle["execution"]["status"] == "completed"
+    assert bundle["execution"]["exitCode"] == captured["exit_code"]
+    assert bundle["execution"]["stderr"]["normalizedText"] == captured["stderr"]
+    assert bundle["observations"]["output"]["status"] == "observed"
+    expected = "DOTNET_HOST_LOOKUP_FAILURE_REPORTED" if failure == "host" else "DRIVER_SYNTAX_ERROR_REPORTED"
+    finding = next(item for item in bundle["collectorDiagnostics"] if item["code"] == expected)
+    assert finding["severity"] == "warning" and finding["dimension"] is None
+
+
 def test_run_returns_canonical_evidence_bundle(tmp_path):
     response = _client(tmp_path).post(
         "/run",

@@ -21,7 +21,7 @@ from vm_agent.app.bounded_capture import communicate_bounded
 from vm_agent.app.build_prerequisites import inspect_build_prerequisites
 from vm_agent.app.command_resolution import resolve_workspace_executable
 from vm_agent.app.filesystem_collector import snapshot_workspace
-from vm_agent.app.observations import build_observations
+from vm_agent.app.observations import build_observations, reported_execution_diagnostics
 from vm_agent.app.process_collector import run_with_process_evidence
 from vm_agent.app.capabilities import detect_agent_capabilities, normalize_system_name
 from evaluation_core.contract_manifest import build_contract_set_manifest
@@ -316,6 +316,12 @@ def create_app(
                 max_output_bytes=settings.max_output_bytes,
             )
         execution_result = run_raw
+        collector_diagnostics.extend(reported_execution_diagnostics(
+            run_raw,
+            artifact_language=str((baseline_reference or {}).get("artifactLanguage") or ""),
+            run_args=run_args,
+            cwd=execution_cwd,
+        ))
         run_end = _utc_now()
         phase_events.append({"phase": "RUNNING_" + run_role.upper(), "startedAt": run_start, "endedAt": run_end})
 

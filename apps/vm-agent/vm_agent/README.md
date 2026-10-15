@@ -46,6 +46,14 @@ On Windows, an explicitly addressed executable inside the current run workspace 
 
 Evidence ceilings are configured under `evidence` in `apps/vm-agent/vm_agent/configs/agent.yaml`: `max_output_bytes`, `max_observed_files`, `max_file_bytes`, and `max_snapshot_bytes`. Incomplete collection becomes `not-observed` with a typed diagnostic; it never becomes empty successful evidence.
 
+The 2026-10-13 source revision adds advisory warnings for two complete stderr
+signatures: `DOTNET_HOST_LOOKUP_FAILURE_REPORTED` and
+`DRIVER_SYNTAX_ERROR_REPORTED`. They report text evidence requiring review,
+without establishing output provenance or root cause, rewriting exit/streams,
+changing observation status or repairing the runtime/driver. They do not alter
+the existing verdict rules. This revision is not tested or deployed;
+see [the verification scope](../../../docs/key-pitfalls-hardening-2026-10-13.md).
+
 ## Run
 
 The supported deployment route is the shared offline remote-stack ZIP. Windows uses `install-agent-windows.ps1`; Linux uses `install-agent-linux.sh` and non-root `codeconvert-agent.service`; macOS/x64 uses `install-agent-macos.sh` and the `d9lab` LaunchAgent with user-managed CPython 3.12.10 and pinned uv 0.12.22. The [three-system acceptance record](../../../stages/03-质量收口与产品化/S14-scale-baseline/evidence/三系统评估接入范围与核对-2026-10-04.md) covers release 1.0.24. The older [deployment manual](../../../docs/development/%E8%BF%9C%E7%A8%8B%E8%AF%84%E4%BC%B0%E6%A0%88%E9%83%A8%E7%BD%B2%E4%B8%8E%E5%9B%9E%E6%BB%9A%E6%89%8B%E5%86%8C.md) is specific to historical release 1.0.12.

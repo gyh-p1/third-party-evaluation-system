@@ -27,6 +27,140 @@ def test_json_boolean_and_integer_are_not_structurally_equal():
     assert any(diff["criticality"] == "major" for diff in diffs)
 
 
+@pytest.mark.parametrize("channel", ["stdout", "stderr"])
+def test_output_dimension_forwards_json_exclusions_without_mutating_evidence(channel):
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    source = {"exitCode": 0, "stdout": _make_stream(""), "stderr": _make_stream("")}
+    target = copy.deepcopy(source)
+    source[channel] = _make_stream(json.dumps({"metrics": {"duration_ms": 1}, "ok": True}))
+    target[channel] = _make_stream(json.dumps({"metrics": {"duration_ms": 9}, "ok": True}))
+    originals = copy.deepcopy((source, target))
+    policy = {"stdoutMode": "exact", "stderrMode": "exact",
+              channel + "Mode": "json-structural", "ignoredJsonPaths": ["metrics.duration_ms"]}
+    result = compare_output_dimension(source, target, policy, options=NOISE_OPTIONS)
+    assert result["status"] == "semantic-match"
+    assert result["diffs"] and all(diff["criticality"] == "minor" for diff in result["diffs"])
+    assert all(channel in diff["path"] for diff in result["diffs"])
+    assert (source, target) == originals
+
+
+@pytest.mark.parametrize("ignored", [["metrics.duration_ms"], ["missing.path"]])
+def test_output_dimension_json_exclusions_keep_business_differences(ignored):
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    source = {"exitCode": 0, "stdout": _make_stream('{"metrics":{"duration_ms":1},"ok":true}'),
+              "stderr": _make_stream("")}
+    target = {"exitCode": 0, "stdout": _make_stream('{"metrics":{"duration_ms":9},"ok":false}'),
+              "stderr": _make_stream("")}
+    result = compare_output_dimension(source, target, {
+        "stdoutMode": "json-structural", "stderrMode": "exact", "ignoredJsonPaths": ignored,
+    }, options=NOISE_OPTIONS)
+    assert result["status"] == "mismatched"
+    assert any(diff["criticality"] == "major" for diff in result["diffs"])
+
+
+@pytest.mark.parametrize("mode", ["exact", "normalized-text"])
+def test_output_dimension_json_exclusions_do_not_apply_to_text_modes(mode):
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    source = {"exitCode": 0, "stdout": _make_stream('{"duration_ms":1}'), "stderr": _make_stream("")}
+    target = {"exitCode": 0, "stdout": _make_stream('{"duration_ms":9}'), "stderr": _make_stream("")}
+    result = compare_output_dimension(source, target, {
+        "stdoutMode": mode, "stderrMode": "exact", "ignoredJsonPaths": ["duration_ms"],
+    }, options=NOISE_OPTIONS)
+    assert result["status"] == "mismatched"
+
+
+def test_bundles_json_exclusions_reach_real_output_comparison():
+    from evaluation_core.evidence_comparator import compare_bundles
+
+    source = _make_source_bundle(exit_code=0, stdout_text='{"duration_ms":1,"value":7}')
+    target = _make_target_bundle(exit_code=0, stdout_text='{"duration_ms":9,"value":7}')
+    originals = copy.deepcopy((source, target))
+    result = compare_bundles(source, target, {"output": {
+        "stdoutMode": "json-structural", "stderrMode": "exact", "ignoredJsonPaths": ["duration_ms"],
+    }}, options=NOISE_OPTIONS)
+    assert result["behaviorVerdict"] == "semantic_pass"
+    assert (source, target) == originals
+
+
+@pytest.mark.parametrize("preset", ["noise-tolerant-v1", "noise-tolerant-v2"])
+def test_new_noise_categories_do_not_change_existing_defaults(preset):
+    from evaluation_core.evidence_comparator import compare_streams
+
+    options = ComparisonOptions.from_mapping({"preset": preset})
+    assert set(options.text_tokens) == {"temporary-paths", "timestamps", "ephemeral-ports"}
+    source = _make_stream("duration_ms=1 PID: 11 address=0x10 endpoint=127.0.0.1:50001")
+    target = _make_stream("duration_ms=9 PID: 22 address=0x20 endpoint=127.0.0.1:50002")
+    diffs = compare_streams(source, target, {"mode": "normalized-text"}, options=options)
+    assert any(diff["criticality"] == "major" for diff in diffs)
+
+
+@pytest.mark.parametrize("token,source,target", [
+    ("durations", "duration_ms=1 elapsed=2ms", "duration_ms=9 elapsed=3ms"),
+    ("process-ids", "PID: 11 pid=11", "PID: 22 pid=22"),
+    ("memory-addresses", "address=0x0010 pointer:0x10", "address=0x0020 pointer:0x20"),
+    ("endpoint-ports", "127.0.0.1:50001 [::1]:50001", "127.0.0.1:50002 [::1]:50002"),
+    ("endpoint-ports", "127.0.0.1:35861", "127.0.0.1:46803"),
+])
+def test_explicit_typed_noise_is_opt_in_and_retains_raw_observations(token, source, target):
+    from evaluation_core.evidence_comparator import compare_streams
+
+    options = ComparisonOptions.from_mapping({"preset": "noise-tolerant-v2", "text_tokens": [token]})
+    streams = (_make_stream(source), _make_stream(target))
+    originals = copy.deepcopy(streams)
+    diffs = compare_streams(*streams, {"mode": "normalized-text"}, options=options)
+    assert diffs and all(diff["criticality"] == "minor" for diff in diffs)
+    assert streams == originals
+    assert any(diff["criticality"] == "major" for diff in
+               compare_streams(*streams, {"mode": "exact"}, options=options))
+
+
+@pytest.mark.parametrize("token,source,target", [
+    ("durations", "elapsed=1ms", "elapsed=9s"),
+    ("durations", "duration_ms=1 sent_bytes=10 State=Running", "duration_ms=9 sent_bytes=11 State=Stopped"),
+    ("process-ids", "PID: 11 PID: 11", "PID: 22 PID: 23"),
+    ("process-ids", "PID: 11 PID: 12", "PID: 22 PID: 22"),
+    ("memory-addresses", "address=0x10 pointer=0x10", "address=0x20 pointer=0x21"),
+    ("endpoint-ports", "127.0.0.1:50001", "127.0.0.2:50002"),
+    ("endpoint-ports", "127.0.0.1:8080", "127.0.0.1:9090"),
+    ("endpoint-ports", "127.0.0.1:50001 [::1]:50001", "127.0.0.1:50002 [::1]:50003"),
+])
+def test_typed_noise_preserves_business_units_hosts_and_repeated_identity(token, source, target):
+    from evaluation_core.evidence_comparator import compare_streams
+
+    options = ComparisonOptions.from_mapping({"preset": "noise-tolerant-v2", "text_tokens": [token]})
+    diffs = compare_streams(_make_stream(source), _make_stream(target),
+                            {"mode": "normalized-text"}, options=options)
+    assert any(diff["criticality"] == "major" for diff in diffs)
+
+
+@pytest.mark.parametrize("token,label", [("process-ids", "PID: "), ("memory-addresses", "address=0x"),
+                                        ("endpoint-ports", "127.0.0.1:")])
+def test_typed_identity_is_shared_across_stdout_and_stderr(token, label):
+    from evaluation_core.evidence_comparator import compare_output_dimension
+
+    source = {"exitCode": 0, "stdout": _make_stream(label + "50001"), "stderr": _make_stream(label + "50001")}
+    target = {"exitCode": 0, "stdout": _make_stream(label + "50002"), "stderr": _make_stream(label + "50003")}
+    options = ComparisonOptions.from_mapping({"preset": "noise-tolerant-v2", "text_tokens": [token]})
+    result = compare_output_dimension(source, target, {
+        "stdoutMode": "normalized-text", "stderrMode": "normalized-text",
+    }, options=options)
+    assert result["status"] == "mismatched"
+    target["stderr"] = _make_stream(label + "50002")
+    result = compare_output_dimension(source, target, {
+        "stdoutMode": "normalized-text", "stderrMode": "normalized-text",
+    }, options=options)
+    assert result["status"] == "semantic-match"
+
+
+@pytest.mark.parametrize("token", ["durations", "process-ids", "memory-addresses", "endpoint-ports"])
+def test_strict_rejects_new_noise_categories(token):
+    with pytest.raises(ValueError):
+        ComparisonOptions.from_mapping({"preset": "strict", "text_tokens": [token]})
+
+
 def test_explicit_workspace_mapping_preserves_relative_file_identity_and_other_major_differences():
     from evaluation_core.evidence_comparator import compare_streams
     options = ComparisonOptions.from_mapping({"preset": "noise-tolerant-v2", "text_tokens": [], "system_noise_patterns": [],

@@ -20,6 +20,57 @@ _CREDENTIAL_ASSIGNMENT = re.compile(
 )
 
 
+def reported_execution_diagnostics(
+    execution_result: dict[str, Any],
+    *,
+    artifact_language: str,
+    run_args: list[str],
+    cwd: Path,
+) -> list[dict[str, Any]]:
+    """Describe known stderr signatures without deciding their provenance or cause."""
+    exit_code = execution_result.get("exit_code")
+    stderr = execution_result.get("stderr", "")
+    if (
+        type(exit_code) is not int or exit_code == 0
+        or execution_result.get("timed_out")
+        or execution_result.get("stdout")
+        or not isinstance(stderr, str)
+        or not execution_result.get("stderr_capture_complete", True)
+        or execution_result.get("stderr_truncated", False)
+    ):
+        return []
+    language = artifact_language.strip().lower()
+    if language in {"csharp", "dotnet", "c#"} and exit_code == 131 and all(
+        marker in stderr for marker in (
+            "App host version:", ".NET location: Not found",
+            "Failed to resolve libhostfxr.dylib [not found]. Error code: 0x80008083",
+        )
+    ):
+        return [{
+            "code": "DOTNET_HOST_LOOKUP_FAILURE_REPORTED",
+            "severity": "warning", "dimension": None,
+            "message": "stderr reports a .NET apphost lookup failure (exit 131, 0x80008083). "
+                       "Installation, architecture and environment require verification; root cause is not established.",
+        }]
+    if len(run_args) < 2 or not re.fullmatch(
+        r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", run_args[0].replace("\\", "/").rsplit("/", 1)[-1], re.IGNORECASE,
+    ) or run_args[1].replace("\\", "/").rsplit("/", 1)[-1] != "run_case.py":
+        return []
+    driver_path = (cwd / run_args[1]).absolute().as_posix()
+    has_driver_location = any(
+        match.group(1).replace("\\", "/") == driver_path
+        for match in re.finditer(r'^\s*File "([^"\r\n]+)", line \d+\s*$', stderr, re.MULTILINE)
+    )
+    if exit_code == 1 and has_driver_location and re.search(r"^SyntaxError:", stderr, re.MULTILINE):
+        return [{
+            "code": "DRIVER_SYNTAX_ERROR_REPORTED",
+            "severity": "warning", "dimension": None,
+            "message": "stderr reports a SyntaxError at the invoked run_case.py. "
+                       "Verify the approved driver bytes and output provenance before attributing a conversion difference.",
+        }]
+    return []
+
+
 @dataclass(frozen=True)
 class CollectorResult:
     status: str
