@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "1.0", "kind": "codeconvert-job-artifact-readiness",
+  "jobId": "fixture-job", "caseId": "fixture-case", "jobStatus": "RUNNING", "jobPhase": "CLEANING",
+  "closureBlocked": true, "closureComplete": null, "cleanupConfirmed": null,
+  "artifacts": [
+    {"name": "report", "path": "evaluation_report.json", "applicable": true, "status": "pending", "reason": "report not available yet"},
+    {"name": "source-evidence", "path": "evidence/source.json", "applicable": true, "status": "available", "reason": "readable, schema/identity checked; no closure inference"},
+    {"name": "target-evidence", "path": "evidence/target.json", "applicable": false, "status": "not-applicable", "reason": "source-only job"}
+  ],
+  "checkedAt": "2026-10-20T00:00:00Z"
+}

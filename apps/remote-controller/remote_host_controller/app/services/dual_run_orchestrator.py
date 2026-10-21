@@ -178,6 +178,7 @@ class DualRunOrchestrator:
                 artifact_language=source_cfg.get("artifactLanguage", "unknown"),
                 artifact_root=job_dir / "workdir" / "source",
                 runner_profile=source_profile,
+                agent_manifest=_make_agent_manifest(source_cfg, build_only=build_only),
             )
             if build_only:
                 _validate_build_only_bundle(source_bundle)
@@ -336,6 +337,7 @@ class DualRunOrchestrator:
                 artifact_language=target_cfg.get("artifactLanguage", "unknown"),
                 artifact_root=job_dir / "workdir" / "target",
                 runner_profile=target_profile,
+                agent_manifest=_make_agent_manifest(target_cfg, build_only=build_only),
             )
             if build_only:
                 _validate_build_only_bundle(target_bundle)
@@ -550,12 +552,27 @@ class DualRunOrchestrator:
             identity = {key: health.get(key) for key in (
                 "status", "version", "contractSetHash", "os", "arch", "languages",
                 "supportedEvidenceDimensions", "supportedEvaluationModes", "implementationIdentity",
+                "supportedAgentRunRequestVersions", "toolchainInventory",
+                "supportedRawStreamCaptureVersions", "supportedBuildValidations",
+                "offlineDependencyInventory",
+                "supportedPowerShellParserInterpreters",
             )}
             self._persist_json(job_dir / "evidence" / (requirement.run_role + "-identity.json"), identity)
             manifest_path = job_dir / ("source_preflight_manifest.json" if (job_dir / "source_preflight_manifest.json").is_file() else "comparison_manifest.json")
             manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
             if manifest.get("evaluationMode") == "build-only" and "build-only" not in (health.get("supportedEvaluationModes") or []):
                 raise ValueError("Agent does not advertise build-only support")
+            role_config = manifest.get(requirement.run_role, {})
+            if any(name in role_config for name in ("buildTimeoutSeconds", "runTimeoutSeconds", "captureRawOutput", "buildValidation")) and "1.3" not in (
+                health.get("supportedAgentRunRequestVersions") or []
+            ):
+                raise ValueError("Agent does not advertise AgentRunRequest 1.3 phase-budget support")
+            if role_config.get("captureRawOutput") is True and "1.0" not in (health.get("supportedRawStreamCaptureVersions") or []):
+                raise ValueError("Agent does not advertise raw stream capture support")
+            if role_config.get("buildValidation") and "powershell-parser:1.0" not in (health.get("supportedBuildValidations") or []):
+                raise ValueError("Agent does not advertise the requested platform parser")
+            if role_config.get("buildValidation") and role_config["buildValidation"].get("interpreter", "pwsh") not in (health.get("supportedPowerShellParserInterpreters") or []):
+                raise ValueError("Agent does not advertise the frozen platform parser interpreter")
         validate_live_capabilities(
             profile,
             requirement,
@@ -606,7 +623,8 @@ class DualRunOrchestrator:
             self._persist_json(job_dir / "evidence/source-response.json", raw)
             bundle = _validate_agent_bundle(raw, job_id=job_id, case_id=manifest["caseId"], run_role="source",
                 input_profile_hash=input_hash, artifact_language=cfg["artifactLanguage"],
-                artifact_root=job_dir / "workdir/source", runner_profile=profile)
+                artifact_root=job_dir / "workdir/source", runner_profile=profile,
+                agent_manifest=_make_agent_manifest(cfg, build_only=build_only))
             if build_only:
                 _validate_build_only_bundle(bundle)
             self._persist_json(job_dir / "evidence/source.json", bundle)
@@ -753,8 +771,9 @@ def _make_agent_manifest(cfg: dict[str, Any], *, build_only: bool = False) -> di
         m["buildCommand"] = cfg["buildCommand"]
     if cfg.get("runCommand"):
         m["runCommand"] = cfg["runCommand"]
-    if cfg.get("timeoutSeconds"):
-        m["timeoutSeconds"] = cfg["timeoutSeconds"]
+    for field in ("timeoutSeconds", "buildTimeoutSeconds", "runTimeoutSeconds", "captureRawOutput", "buildValidation"):
+        if field in cfg:
+            m[field] = cfg[field]
     return m
 
 
@@ -913,6 +932,7 @@ def _validate_agent_bundle(
     artifact_language: str,
     artifact_root: Path,
     runner_profile: RunnerProfile,
+    agent_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from evaluation_core.evaluation_contracts import validate_evaluation_contract
 
@@ -947,6 +967,11 @@ def _validate_agent_bundle(
     }
     if {name: runtime.get(name) for name in expected_runtime} != expected_runtime:
         raise ValueError("Agent EvidenceBundle runtime identity mismatch")
+    if agent_manifest is not None:
+        from evaluation_core.build_validation_contract import parser_hashes_from_tree, verify_parser_evidence, is_legacy_powershell_parser
+        plan = agent_manifest.get("buildValidation")
+        verify_parser_evidence(canonical, plan, parser_hashes_from_tree(plan, artifact_root) if plan else None,
+            legacy_parser=is_legacy_powershell_parser(agent_manifest.get("buildCommand"), artifact_language))
     return canonical
 
 

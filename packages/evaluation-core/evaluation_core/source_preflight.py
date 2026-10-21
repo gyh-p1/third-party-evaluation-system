@@ -10,6 +10,8 @@ from evaluation_core.functional_assessment import (
 
 
 def assess_build(bundle: dict | None) -> str:
+    if any(item.get("code") in {"BUILD_VALIDATION_INVALID", "LEGACY_POWERSHELL_PARSER_UNVERIFIED"} for item in (bundle or {}).get("collectorDiagnostics", [])):
+        return "inconclusive"
     build = (bundle or {}).get("build") or {}
     code = build.get("exitCode")
     if build.get("status") == "completed" and type(code) is int and code == 0:
@@ -26,7 +28,16 @@ def assess_source_baseline(bundle: dict | None, profile: dict | None) -> dict:
     if execution.get("status") != "completed" or type(execution.get("exitCode")) is not int or execution.get("timedOut"):
         return {"status": "UNVERIFIED", "reasons": ["source-execution-not-established"]}
     if profile is None:
-        return {"status": "UNVERIFIED", "reasons": ["independent-frozen-oracle-not-provided"]}
+        reasons = ["independent-frozen-oracle-not-provided"]
+        observed = bundle.get("observations", {}).get("output", {})
+        if (observed.get("status") != "observed" or observed.get("limitations")
+                or bundle.get("coverage", {}).get("dimensions", {}).get("output") != "observed"
+                or any(item.get("severity") == "error" and item.get("dimension") in (None, "output")
+                       for item in bundle.get("collectorDiagnostics", []))):
+            reasons.append("source-output-not-observed")
+        if any(execution.get(channel, {}).get("truncated") for channel in ("stdout", "stderr")):
+            reasons.append("source-output-content-truncated")
+        return {"status": "UNVERIFIED", "reasons": reasons}
     profile = validate_functional_profile(profile)
     if profile["caseId"] != bundle.get("caseId"):
         raise ValueError("source oracle caseId differs from evidence")
@@ -84,6 +95,8 @@ def render_source_preflight_markdown(report: dict) -> str:
         f"- Frozen source obligations: {report['baselineAssessment']['status']}",
         f"- Cleanup: {report['cleanup']['status']}", "",
         "This report contains source evidence only. It makes no target build or equivalence claim.",
+        "Execution completion, observation validity and independent oracle satisfaction are separate. "
+        "A missing oracle does not establish a source-build failure or invalidate independently inspected observations.",
         "PASS covers the supplied critical oracle assertions only; input forwarding inside an external driver, "
         "output provenance and broader path coverage still need independent evidence.", "",
         *[f"- {reason}" for reason in report['baselineAssessment']['reasons']], "",

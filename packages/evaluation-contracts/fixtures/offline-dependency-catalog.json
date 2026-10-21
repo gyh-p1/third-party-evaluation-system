@@ -1,0 +1,6 @@
+{
+  "schemaVersion": "1.0", "kind": "codeconvert-offline-dependency-catalog",
+  "entries": [
+    {"manager": "go", "name": "example.invalid/fixture", "version": "fixture-1", "availability": "unverified"}
+  ]
+}

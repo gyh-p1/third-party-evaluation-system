@@ -17,7 +17,7 @@ from evaluation_core.submission_admission import (
 )
 
 NOW = datetime(2026, 10, 10, 12, 0, 0, tzinfo=timezone.utc)
-SANCTIONED = next(iter(SANCTIONED_CLASSIFIER_SHA256))
+SANCTIONED = sorted(SANCTIONED_CLASSIFIER_SHA256)[0]
 _HASH = "ab" * 32
 
 
@@ -216,10 +216,21 @@ def test_unknown_admission_status_defaults_to_blocked():
     assert decision.blocking_reason == "unknown_status"
 
 
-def test_only_accepted_v25_classifier_is_trusted():
+def test_only_exact_registered_classifier_builds_are_trusted():
     assert SANCTIONED_CLASSIFIER_SHA256 == frozenset({
         "299f339b57dfb83ce2b9bf1fe640c2b32ccdb6badf8c898a7116f7613d26f57f",
+        "9a74610cbd293dea2280002a43edf71f28be3fc4e64ea866dcd2224b1c34d28d",
     })
+
+
+def test_registered_v26_build_does_not_bypass_other_admission_checks():
+    task = _task()
+    row = _row(task, classifier_sha="9a74610cbd293dea2280002a43edf71f28be3fc4e64ea866dcd2224b1c34d28d")
+    assert isinstance(admit_single(task, row, _batch_auth(), NOW), AllowedTask)
+    row["case"] = "wrong"
+    assert admit_single(task, row, _batch_auth(), NOW).blocking_reason == "identity_mismatch"
+    draft = _row(task, classifier_sha="42a93525d02cd710c83ee2673f6a389e0d66388def68c2ccfe31820fad9c846a")
+    assert admit_single(task, draft, _batch_auth(), NOW).blocking_reason == "untrusted_classifier"
 
 
 def test_real_v25_classifier_output_is_consumed_without_rewriting_identity():

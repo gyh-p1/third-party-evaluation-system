@@ -34,6 +34,8 @@ async def create_job(
         batch_auth_json = json.loads(batch_authorization)
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail="classification and batchAuthorization must be valid JSON") from exc
+    if not isinstance(classification_json, dict) or not isinstance(batch_auth_json, dict):
+        raise HTTPException(status_code=400, detail="classification and batchAuthorization must be JSON objects")
     content = await file.read()
     try:
         result = _job_service(request).submit_comparison_capsule(
@@ -54,10 +56,13 @@ async def create_job(
             "blockingReason": exc.blocking_reason,
             "reason": exc.reason,
             "action": exc.action,
+            "details": exc.details,
+            "serverTimeUtc": exc.server_time_utc,
         }) from exc
     except ControllerBusyError as exc:
         raise HTTPException(status_code=409, detail={"error": "controller_busy", "jobCreated": False,
-            "action": "wait for the active job to finish, then submit manually", "retryAfterSeconds": None}) from exc
+            "action": "inspect blockingJobs; wait for live execution or ask the platform operator to recover retained blockers",
+            "blockingJobs": _job_service(request).maintenance.blockers(), "retryAfterSeconds": None}) from exc
     except ControllerNotReadyError as exc:
         raise HTTPException(status_code=503, detail="controller_not_ready") from exc
     except ValueError as exc:
@@ -86,10 +91,12 @@ async def create_source_preflight(
         return JSONResponse(status_code=202 if result.get("jobStatus") == "QUEUED" else 200, content=result)
     except AdmissionBlockedError as exc:
         raise HTTPException(status_code=403, detail={"error": "admission_blocked", "blockingReason": exc.blocking_reason,
-            "reason": exc.reason, "action": exc.action}) from exc
+            "reason": exc.reason, "action": exc.action, "details": exc.details,
+            "serverTimeUtc": exc.server_time_utc}) from exc
     except ControllerBusyError as exc:
         raise HTTPException(status_code=409, detail={"error": "controller_busy", "jobCreated": False,
-            "action": "wait for the active job to finish, then submit manually", "retryAfterSeconds": None}) from exc
+            "action": "inspect blockingJobs; wait for live execution or ask the platform operator to recover retained blockers",
+            "blockingJobs": _job_service(request).maintenance.blockers(), "retryAfterSeconds": None}) from exc
     except ControllerNotReadyError as exc:
         raise HTTPException(status_code=503, detail="controller_not_ready") from exc
     except ValueError as exc:
@@ -99,9 +106,17 @@ async def create_source_preflight(
 @router.get("/jobs/{job_id}")
 def get_job(request: Request, job_id: str):
     try:
-        return _canonical_state(_job_service(request).get_state(job_id))
+        service = _job_service(request)
+        state = _canonical_state(service.get_state(job_id))
+        released = service.maintenance.release_record(service._job_dir(job_id))
+        state["schedulingReleased"] = released is not None
+        state["maintenanceOperationId"] = released["operationId"] if released else None
+        return state
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="job_not_found") from exc
+    except (ValueError, TypeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail={"error": "job_state_unreadable",
+            "jobId": job_id, "action": "ask the platform operator to inspect the maintenance plan"}) from exc
 
 
 @router.get("/jobs/{job_id}/report")
@@ -110,6 +125,17 @@ def get_job_report(request: Request, job_id: str):
         return _job_service(request).get_report(job_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="job_report_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/artifact-readiness")
+def get_job_artifact_readiness(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_artifact_readiness(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_not_found") from exc
+    except (ValueError, TypeError, OSError, KeyError) as exc:
+        raise HTTPException(status_code=409, detail={"error": "job_state_unreadable", "jobId": job_id,
+            "action": "inspect the authorized maintenance plan; no readiness or cleanup conclusion is available"}) from exc
 
 
 @router.get("/jobs/{job_id}/report.md")
@@ -182,6 +208,16 @@ def get_functional_assessment(request: Request, job_id: str):
         return _job_service(request).get_functional_assessment(job_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="functional_assessment_not_found") from exc
+
+
+@router.get("/jobs/{job_id}/oracle-consumption")
+def get_oracle_consumption(request: Request, job_id: str):
+    try:
+        return _job_service(request).get_oracle_consumption(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job_or_profile_not_found") from exc
+    except (ValueError, TypeError, OSError, KeyError) as exc:
+        raise HTTPException(status_code=409, detail="oracle_consumption_unavailable") from exc
 
 
 @router.get("/jobs/{job_id}/logs", response_class=PlainTextResponse)

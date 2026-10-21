@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import re
 from pathlib import Path
 
 import pytest
@@ -30,10 +31,10 @@ def test_manifest_reports_official_contract_versions():
     assert manifest["contractSetHash"].startswith("sha256:")
     assert manifest["schemas"] == {
         "SourcePreflightReport": {"schemaVersion": "1.0", "sha256": manifest["schemas"]["SourcePreflightReport"]["sha256"]},
-        "SourcePreflightManifest": {"schemaVersion": "1.0", "sha256": manifest["schemas"]["SourcePreflightManifest"]["sha256"]},
+        "SourcePreflightManifest": {"schemaVersion": "1.1", "sha256": manifest["schemas"]["SourcePreflightManifest"]["sha256"]},
         "JobClosure": {"schemaVersion": "1.0", "sha256": manifest["schemas"]["JobClosure"]["sha256"]},
         "AgentRunRequest": {
-            "schemaVersion": "1.2",
+            "schemaVersion": "1.3",
             "sha256": manifest["schemas"]["AgentRunRequest"]["sha256"],
         },
         "EvidenceBundle": {
@@ -53,6 +54,15 @@ def test_manifest_reports_official_contract_versions():
         item["sha256"].startswith("sha256:")
         for item in manifest["schemas"].values()
     )
+
+
+@pytest.mark.parametrize("installer", ["install-agent-linux.sh", "install-agent-macos.sh"])
+def test_native_installer_contract_pin_matches_current_schemas(installer):
+    repository = Path(__file__).resolve().parents[4]
+    content = (repository / "infra" / "remote-stack" / installer).read_text(encoding="utf-8")
+    declared = re.search(r'expected_contract_hash="(sha256:[a-f0-9]{64})"', content)
+    assert declared is not None
+    assert declared.group(1) == compute_contract_set_hash()
 
 
 def test_implementation_identity_changes_when_only_product_bytes_change(tmp_path):
@@ -113,7 +123,7 @@ def test_manifest_rejects_a_missing_official_schema(tmp_path):
 
 def test_manifest_rejects_an_official_schema_without_a_constant_version(tmp_path):
     contracts = _copy_contracts(tmp_path / "contracts")
-    path = contracts / "agent-run-request-1.2.schema.json"
+    path = contracts / "agent-run-request-1.3.schema.json"
     schema = json.loads(path.read_text(encoding="utf-8"))
     del schema["properties"]["schemaVersion"]["const"]
     path.write_text(json.dumps(schema), encoding="utf-8")
@@ -138,4 +148,4 @@ def test_manifest_verification_returns_a_defensive_copy():
     verified = verify_contract_set_manifest(manifest)
     verified["schemas"]["AgentRunRequest"]["schemaVersion"] = "changed"
 
-    assert manifest["schemas"]["AgentRunRequest"]["schemaVersion"] == "1.2"
+    assert manifest["schemas"]["AgentRunRequest"]["schemaVersion"] == "1.3"

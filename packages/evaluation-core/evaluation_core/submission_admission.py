@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections import Counter
 from typing import Any
 
 # The only classifier build whose verdicts the platform trusts. Unknown builds
@@ -27,6 +28,7 @@ from typing import Any
 # classifier SHA changes.
 SANCTIONED_CLASSIFIER_SHA256 = frozenset({
     "299f339b57dfb83ce2b9bf1fe640c2b32ccdb6badf8c898a7116f7613d26f57f",  # v2.5
+    "9a74610cbd293dea2280002a43edf71f28be3fc4e64ea866dcd2224b1c34d28d",  # v2.6, exact reviewed metadata/field-context build
 })
 
 _SUPPORTED_SCOPE = "所有非BLOCKED任务"
@@ -62,6 +64,7 @@ class Classification:
     credential_finding_count: int
     valid: bool = True
     parse_error: str | None = None
+    source_file_records: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,7 @@ class BlockedTask:
     blocking_reason: str
     reason: str
     action: str
+    details: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,14 +104,29 @@ def parse_classification(row: Any) -> Classification:
     details = row.get("details") if isinstance(row.get("details"), dict) else {}
     files = details.get("files") if isinstance(details.get("files"), list) else []
     source_hashes: dict[str, str] = {}
+    source_records: list[tuple[str, str]] = []
+    seen_locations: set[str] = set()
+    names_with_locations: dict[str, bool] = {}
     credential_count = 0
     has_public_target = False
     for entry in files:
         if not isinstance(entry, dict):
             return _invalid_classification(task_id, "malformed file entry")
         name, sha = entry.get("name"), entry.get("sha256")
-        if isinstance(name, str) and isinstance(sha, str):
-            source_hashes[name] = sha.lower().removeprefix("sha256:")
+        if not isinstance(name, str) or not name or not isinstance(sha, str) or not sha:
+            return _invalid_classification(task_id, "file name/digest is missing or malformed")
+        location = entry.get("path")
+        located = isinstance(location, str) and bool(location)
+        if located and location in seen_locations:
+            return _invalid_classification(task_id, "duplicate classified file location")
+        if name in names_with_locations and not (located and names_with_locations[name]):
+            return _invalid_classification(task_id, "ambiguous duplicate classified file name")
+        if located:
+            seen_locations.add(location)
+        names_with_locations[name] = located
+        digest = sha.lower().removeprefix("sha256:")
+        source_hashes[name] = digest  # Display view only; basename collisions cannot erase identity records.
+        source_records.append((name, digest))
         findings = entry.get("credentialFindings")
         if isinstance(findings, list):
             credential_count += len(findings)
@@ -128,6 +147,7 @@ def parse_classification(row: Any) -> Classification:
         classification_label=str(row.get("cls") or ""),
         review_groups=review_groups, classifier_sha256=str(row.get("classifierSha256") or ""),
         source_file_hashes=source_hashes, credential_finding_count=credential_count,
+        source_file_records=tuple(source_records),
     )
 
 
@@ -184,23 +204,32 @@ def validate_batch_authorization(
     if not str(ds.get("confirmation") or "").strip():
         reasons.append("dataSource.confirmation is empty")
 
-    net = batch_auth.get("networkIsolation") if isinstance(batch_auth.get("networkIsolation"), dict) else {}
+    net_value = batch_auth.get("networkIsolation", {})
+    if not isinstance(net_value, dict):
+        reasons.append("networkIsolation must be an object")
+    net = net_value if isinstance(net_value, dict) else {}
+    if "configured" in net and type(net["configured"]) is not bool:
+        reasons.append("networkIsolation.configured must be boolean")
     if net.get("configured") is True:
         _require_true("networkIsolation.publicNetworkBlocked", net.get("publicNetworkBlocked"))
         _require_true("networkIsolation.experimentalNetworkOnly", net.get("experimentalNetworkOnly"))
         if not str(net.get("verificationEvidence") or "").strip():
             reasons.append("networkIsolation.verificationEvidence is empty")
         verified_at = _parse_iso(net.get("verifiedAt"))
-        if verified_at is None or verified_at > now:
-            reasons.append("networkIsolation.verifiedAt is missing or in the future")
+        if verified_at is None:
+            reasons.append("networkIsolation.verifiedAt is missing or unparseable")
+        elif verified_at > now:
+            reasons.append("networkIsolation.verifiedAt is in the future")
 
     if str(batch_auth.get("scope") or "") != _SUPPORTED_SCOPE:
         reasons.append("scope is not the supported value")
 
     authorized_at = _parse_iso(batch_auth.get("authorizedAt"))
     valid_until = _parse_iso(batch_auth.get("validUntil"))
-    if authorized_at is None or authorized_at > now:
-        reasons.append("authorizedAt is missing or in the future")
+    if authorized_at is None:
+        reasons.append("authorizedAt is missing or unparseable")
+    elif authorized_at > now:
+        reasons.append("authorizedAt is in the future")
     if valid_until is None:
         reasons.append("validUntil is missing or unparseable")
     else:
@@ -234,9 +263,50 @@ def _action_for(reason_code: str) -> str:
     return _ACTIONS.get(reason_code, "re-run the sanctioned classifier")
 
 
-def _blocked(task_id: str, reason_code: str, reason: str) -> BlockedTask:
+def _blocked(task_id: str, reason_code: str, reason: str,
+             details: tuple[dict[str, Any], ...] = ()) -> BlockedTask:
     return BlockedTask(task_id=task_id, blocking_reason=reason_code,
-                       reason=reason, action=_action_for(reason_code))
+                       reason=reason, action=_action_for(reason_code), details=details)
+
+
+def normalize_conversion_direction(value: str) -> str:
+    """Only normalize documented language aliases, never case/file identity."""
+    aliases = {"c#": "dotnet", "csharp": "dotnet", "cs": "dotnet", ".net": "dotnet",
+               "c++": "cpp", "py": "python", "ps": "powershell", "ps1": "powershell", "golang": "go"}
+    parts = value.strip().lower().split("-to-")
+    return "-to-".join(aliases.get(part, part) for part in parts) if len(parts) == 2 else value
+
+
+def _identity_differences(task: Task, classification: Classification) -> tuple[dict[str, Any], ...]:
+    differences = []
+    for field_name, actual, expected in (
+        ("taskId", classification.task_id, task.task_id),
+        ("direction", normalize_conversion_direction(classification.direction), normalize_conversion_direction(task.direction)),
+        ("caseId", classification.case_id, task.case_id),
+    ):
+        if actual != expected:
+            differences.append({"field": field_name, "code": "identity-value-mismatch"})
+    classified_content = {str(index): digest for index, (_, digest) in enumerate(classification.source_file_records)} if classification.source_file_records else classification.source_file_hashes
+    if not _hashes_match(classified_content, task.source_file_hashes):
+        # Retain the existing content-multiset policy for input/capsule path
+        # layouts, but preserve duplicate-content counts and expose bounded
+        # file diagnostics. No source text or authorization values are echoed.
+        norm = lambda hashes: {name: digest.lower().removeprefix("sha256:") for name, digest in hashes.items()}
+        classified, submitted = norm(classification.source_file_hashes), norm(task.source_file_hashes)
+        removed, added = Counter(norm(classified_content).values()), Counter(submitted.values())
+        detail = {"field": "sourceFileHashes", "code": "content-multiset-mismatch",
+                  "classifiedFileCount": len(classified_content), "submittedFileCount": len(submitted),
+                  "missingContentCount": sum((removed - added).values()),
+                  "extraContentCount": sum((added - removed).values())}
+        for key, names in (
+            ("missingFiles", sorted(classified.keys() - submitted.keys())),
+            ("extraFiles", sorted(submitted.keys() - classified.keys())),
+            ("changedFiles", sorted(name for name in classified.keys() & submitted.keys() if classified[name] != submitted[name])),
+        ):
+            detail[key] = [name[:160] for name in names[:100]]
+            detail[key + "Truncated"] = len(names) > 100 or any(len(name) > 160 for name in names[:100])
+        differences.append(detail)
+    return tuple(differences)
 
 
 def _hashes_match(left: dict[str, str], right: dict[str, str]) -> bool:
@@ -256,12 +326,11 @@ def _admit_one(
     if classification is None or not classification.valid:
         return _blocked(task.task_id, "missing_classification",
                         "classification is missing or malformed for this task")
-    if (classification.task_id != task.task_id
-            or classification.direction != task.direction
-            or classification.case_id != task.case_id
-            or not _hashes_match(classification.source_file_hashes, task.source_file_hashes)):
+    differences = _identity_differences(task, classification)
+    if differences:
         return _blocked(task.task_id, "identity_mismatch",
-                        "submitted content does not match the classified content")
+                        "submitted identity differs at: " + ", ".join(item["field"] for item in differences),
+                        differences)
     if classification.classifier_sha256 not in accepted_classifier_sha256:
         return _blocked(task.task_id, "untrusted_classifier",
                         f"classification produced by an untrusted classifier build "
@@ -323,8 +392,8 @@ def prepare_submission(
                    for task in batch.tasks]
         return SubmissionPlan((), tuple(blocked), _summary([], blocked))
 
-    net_configured = isinstance(batch_auth, dict) and bool(
-        (batch_auth.get("networkIsolation") or {}).get("configured"))
+    net_value = batch_auth.get("networkIsolation") if isinstance(batch_auth, dict) else None
+    net_configured = isinstance(net_value, dict) and net_value.get("configured") is True
     allowed_list: list[AllowedTask] = []
     blocked_list: list[BlockedTask] = []
     for task in batch.tasks:

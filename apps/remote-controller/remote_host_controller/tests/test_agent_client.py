@@ -297,6 +297,36 @@ def test_agent_client_transport_timeout_covers_build_run_and_response_grace(
     assert captured["timeout"] == 660
 
 
+def test_agent_client_sends_13_for_explicit_build_budget(tmp_path, monkeypatch):
+    source = tmp_path / "workdir" / "source"
+    source.mkdir(parents=True)
+    (source / "main.txt").write_text("mock input; never executed", encoding="utf-8")
+    _write_input_profile(tmp_path / "input_profile.json", timeoutSeconds=30)
+    captured = {}
+
+    class Response:
+        status_code = 200
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return _bundle_from_request(captured["payload"])
+
+    def fake_post(url, *, json, timeout):
+        captured.update(payload=json, timeout=timeout)
+        return Response()
+
+    monkeypatch.setattr("remote_host_controller.app.services.agent_client.httpx.post", fake_post)
+    AgentClient(timeout_seconds=10).run(job_id="mock-phase-budgets", case_id="safe-agent-client-test",
+        job_dir=str(tmp_path), manifest={"buildCommand": ["mock-build"], "runCommand": ["mock-run"],
+            "buildTimeoutSeconds": 120, "runTimeoutSeconds": 30},
+        run_role="source", artifact_language="python", runner_profile=_make_profile())
+    assert captured["payload"]["schemaVersion"] == "1.3"
+    assert captured["payload"]["manifest"]["buildTimeoutSeconds"] == 120
+    assert captured["timeout"] == 210
+    from evaluation_core.evaluation_contracts import validate_evaluation_contract
+    validate_evaluation_contract(captured["payload"])
+
+
 def test_agent_client_rejects_mismatched_evidence_identity(tmp_path, monkeypatch):
     workdir = tmp_path / "workdir" / "source"
     workdir.mkdir(parents=True)

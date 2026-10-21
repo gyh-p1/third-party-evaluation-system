@@ -2,6 +2,8 @@
 
 This directory is the source of truth for public evaluation fields shared by the VM Agent, Remote Controller, Evaluation Core, Translator, reports, and Cline workflows.
 
+2026-10-20 最新候选源码包括 AgentRunRequest **1.3**、SourcePreflightManifest **1.1**、JobArtifactReadiness **1.0**，以及独立的 BuildValidation／OfflineDependencyCatalog／OracleConsumption schema。尚未发布的 1.3/1.1 已继续加入 captureRawOutput/buildValidation；已发布旧 schema 原字节不改。最新 hash 为 `sha256:53a6cb1bb7be5377fb3fdcc19754ec7a48badb58e1d143c16885cafc0693fad7`，Controller/Agent 必须同包升级；未发布或部署。完整范围与测试见[开发收口](../../docs/evaluator-optimization-completion-2026-10-20.md)。首轮 039751… 及下方历史 hash／通过数不代表当前候选版本。
+
 当前平台契约：SourcePreflightManifest/Report、JobClosure、JobAnnotation、AgentCallRecord 五个独立 1.0 kind 已在实际 Python loader/全契约 hash 注册；前三项进入具名 contract manifest，全部 schema 与新增产品模块进入 release-files。source-only 是独立报告 kind，不复用双侧报告或伪 target；原件导出、收尾、submissionId、追加归因、显式 noise-tolerant-v2 与产品启动身份的消费者/边界见 [平台修订工作包](../../docs/platform-revision.md)。契约测试已随产品回归通过，精确环境和剩余验收见[回归记录](../../docs/platform-regression-2026-10-11.md)。完整 hash 已因新增契约改变，参与三端须同包升级；既有已发布 schema 不改写，旧消费者须拒绝未知 kind/version。
 
 ## Rules

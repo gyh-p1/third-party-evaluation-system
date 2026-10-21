@@ -37,10 +37,13 @@ class ComparisonOptions:
         if set(value) - {"preset", "text_tokens", "system_noise_patterns", "tolerate_minor", "workspace_path_pairs"}:
             raise ValueError("unknown comparison configuration field")
         preset = value.get("preset", "strict")
-        if preset not in ("strict", "noise-tolerant-v1", "noise-tolerant-v2"):
+        if preset not in ("strict", "noise-tolerant-v1", "noise-tolerant-v2", "noise-tolerant-v3"):
             raise ValueError("unknown comparison preset")
         enabled = preset != "strict"
-        tokens = value.get("text_tokens", sorted(_DEFAULT_TEXT_TOKENS) if enabled else [])
+        # Numeric range alone cannot prove a business endpoint is ephemeral.
+        # Preserve legacy defaults, but require explicit opt-in in the new v3.
+        default_tokens = _DEFAULT_TEXT_TOKENS - {"temporary-paths", "ephemeral-ports"} if preset == "noise-tolerant-v3" else _DEFAULT_TEXT_TOKENS
+        tokens = value.get("text_tokens", sorted(default_tokens) if enabled else [])
         patterns = value.get("system_noise_patterns", list(DEFAULT_NOISE_PATTERNS) if enabled else [])
         for name, items in (("text_tokens", tokens), ("system_noise_patterns", patterns)):
             if not isinstance(items, list) or len(items) > 64 or any(
@@ -57,8 +60,10 @@ class ComparisonOptions:
         pairs = value.get("workspace_path_pairs", [])
         if not isinstance(pairs, list) or len(pairs) > 16:
             raise ValueError("workspace_path_pairs must be a bounded list")
-        if pairs and preset != "noise-tolerant-v2":
-            raise ValueError("workspace path mapping requires explicit noise-tolerant-v2")
+        if pairs and preset not in ("noise-tolerant-v2", "noise-tolerant-v3"):
+            raise ValueError("workspace path mapping requires explicit noise-tolerant-v2 or noise-tolerant-v3")
+        if preset == "noise-tolerant-v3" and "temporary-paths" in tokens and not pairs:
+            raise ValueError("v3 temporary-paths requires explicit workspace_path_pairs; whole-path masking is forbidden")
         roots = []
         for pair in pairs:
             if not isinstance(pair, list) or len(pair) != 2:
@@ -197,7 +202,13 @@ def _tag_dynamic_tokens(
 
         return replace
 
-    if "temporary-paths" in options.text_tokens:
+    # Explicit v2 workspace mappings protect the complete business suffix.
+    # Applying the legacy whole-temp-path rule afterward would also swallow an
+    # UNMATCHED (e.g. separator-less) path, concealing a conversion defect.
+    # v1 remains unchanged for historical consumers; no old job is re-evaluated.
+    if "temporary-paths" in options.text_tokens and not (
+        options.preset == "noise-tolerant-v3" or (options.preset == "noise-tolerant-v2" and options.workspace_path_pairs)
+    ):
         text = re.sub(
             r'''(?:[A-Za-z]:\\(?:[^\s"'<>]+\\)?Temp\\[^\s"'<>]+)|(?:/(?:tmp|var/tmp)/[^\s"'<>]+)''',
             tagger("TEMP_PATH"), text, flags=re.IGNORECASE,

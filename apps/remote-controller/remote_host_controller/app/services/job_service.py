@@ -43,11 +43,13 @@ class AdmissionBlockedError(RuntimeError):
     ``reason``/``action`` so the API can return a 403 with an actionable body.
     """
 
-    def __init__(self, blocking_reason: str, reason: str, action: str):
+    def __init__(self, blocking_reason: str, reason: str, action: str, *, details: tuple = (), server_time_utc: str | None = None):
         super().__init__(reason)
         self.blocking_reason = blocking_reason
         self.reason = reason
         self.action = action
+        self.details = list(details)
+        self.server_time_utc = server_time_utc
 
 
 class JobService:
@@ -77,6 +79,11 @@ class JobService:
             accepted_classifier_sha256 = SANCTIONED_CLASSIFIER_SHA256
         self.accepted_classifier_sha256 = accepted_classifier_sha256
         self._submission_lock = Lock()
+        self._activity_lock = Lock()
+        self._live_jobs: set[str] = set()
+        self._runner_recoveries: set[str] = set()
+        from remote_host_controller.app.services.job_maintenance import JobMaintenance
+        self.maintenance = JobMaintenance(self)
         self.comparison_options = comparison_options or {}
         self._startup_identity = self._controller_file_identity()
 
@@ -219,6 +226,7 @@ class JobService:
                     "submissionId": submission_id, "submissionIdentity": submission_identity,
                     "controllerIdentity": self._controller_identity(),
                     "comparisonOptions": self.comparison_options,
+                    "recoveryScope": self._recovery_scope(),
                     "evaluationMode": comparison_manifest.get("evaluationMode", "build-and-run"),
                 },
             )
@@ -375,18 +383,39 @@ class JobService:
                 "message": "comparison evaluation queued",
             })
             self._save_state(job_dir, state)
-            self.job_worker.submit(
-                self._execute_comparison_job,
-                job_id,
-                state,
-                assignments.source,
-                assignments.target,
-            )
+            with self._activity_lock:
+                self._live_jobs.add(job_id)
+            try:
+                self.job_worker.submit(
+                    self._execute_tracked_job, job_id, state,
+                    assignments.source, assignments.target,
+                )
+            except Exception:
+                with self._activity_lock:
+                    self._live_jobs.discard(job_id)
+                raise
             return {"jobId": job_id, "jobStatus": JobStatus.QUEUED.value}
 
-        return self._execute_comparison_job(
+        with self._activity_lock:
+            self._live_jobs.add(job_id)
+        return self._execute_tracked_job(
             job_id, state, assignments.source, assignments.target
         )
+
+    def _execute_tracked_job(self, job_id, *args):
+        try:
+            return self._execute_comparison_job(job_id, *args)
+        finally:
+            with self._activity_lock:
+                self._live_jobs.discard(job_id)
+
+    def has_live_execution(self) -> bool:
+        with self._activity_lock:
+            return bool(self._live_jobs or self._runner_recoveries)
+
+    def _recovery_scope(self):
+        from remote_host_controller.app.services.job_maintenance import recovery_scope
+        return recovery_scope(self.runner_profiles)
 
     def _execute_comparison_job(
         self,
@@ -480,6 +509,14 @@ class JobService:
     def get_report(self, job_id: str) -> dict[str, Any]:
         return self._load_json(self._job_dir(job_id) / "evaluation_report.json")
 
+    def get_artifact_readiness(self, job_id: str) -> dict[str, Any]:
+        from remote_host_controller.app.services.artifact_readiness import build_artifact_readiness
+        return build_artifact_readiness(self._job_dir(job_id), self.get_state(job_id))
+
+    def get_oracle_consumption(self, job_id: str) -> dict[str, Any]:
+        from remote_host_controller.app.services.oracle_consumption import oracle_consumption
+        return oracle_consumption(self._job_dir(job_id), self.get_state(job_id))
+
     def get_functional_assessment(self, job_id: str) -> dict[str, Any]:
         return self._load_json(self._job_dir(job_id) / "functional_assessment.json")
 
@@ -501,11 +538,15 @@ class JobService:
         return self._load_json(self._job_dir(job_id) / "closure.json")
 
     def get_original_artifact(self, job_id: str, relative: str) -> bytes:
+        from evaluation_core.raw_streams import raw_reference
         allowed = {"comparison_manifest.json", "source_preflight_manifest.json", "input_profile.json",
             "metadata.json", "request.json", "classification.json", "batch-authorization.json",
             "staging-manifest.json", "lifecycle.jsonl", "functional_assessment.json", "comparison/result.json"}
         allowed.update("evidence/" + role + suffix for role in ("source", "target")
             for suffix in (".json", "-request.json", "-response.json", "-response.body", "-identity.json", "-call.json"))
+        allowed.update(raw_reference(role, phase, channel, prefix=prefix)
+            for role in ("source", "target") for phase in ("build", "execution")
+            for channel in ("stdout", "stderr") for prefix in (False, True))
         if relative not in allowed:
             raise ValueError("artifact is not an exportable job evidence record")
         root = self._job_dir(job_id)
@@ -538,6 +579,7 @@ class JobService:
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def reconcile_interrupted_jobs(self) -> None:
+        self.ready = False
         if self.vm_lifecycle is not None:
             for profile in self.runner_profiles:
                 self.vm_lifecycle.prepare(profile)
@@ -549,6 +591,8 @@ class JobService:
         # operator can resolve the retained, fail-closed recovery gap.
         for request_path in self.jobs_dir.glob("*/request.json"):
             job_dir = request_path.parent
+            if self.maintenance.release_record(job_dir) is not None:
+                continue
             if (job_dir / "state.json").is_file():
                 continue
             try:
@@ -577,6 +621,8 @@ class JobService:
             self._save_state(job_dir, state)
             self._write_log(job_dir, state["message"])
         for state_path in self.jobs_dir.glob("*/state.json"):
+            if self.maintenance.release_record(state_path.parent) is not None:
+                continue
             try:
                 state = self._load_json(state_path)
                 if not isinstance(state, dict):
@@ -980,19 +1026,13 @@ class JobService:
             return False
 
     def _has_active_job(self) -> bool:
-        if any(not (path.parent / "state.json").is_file() for path in self.jobs_dir.glob("*/request.json")):
-            return True
-        for state_path in self.jobs_dir.glob("*/state.json"):
-            try:
-                state = self._load_json(state_path)
-                if not isinstance(state, dict):
-                    raise ValueError("retained job state is not an object")
-                status = JobStatus(state.get("status"))
-            except (OSError, ValueError, TypeError):
-                return True
-            if status not in TERMINAL_STATUSES or state.get("closure_blocked"):
-                return True
-        return False
+        return bool(self.has_live_execution() or self.maintenance.pending or self.maintenance.blockers())
+
+    def submission_readiness(self) -> dict:
+        blockers = self.maintenance.blockers()
+        return {"busy": bool(blockers or self.has_live_execution() or self.maintenance.pending),
+                "blockingJobs": blockers, "liveExecution": self.has_live_execution(),
+                "maintenanceOperationId": self.maintenance.pending}
 
     def _job_dir(self, job_id: str) -> Path:
         jobs_root = self.jobs_dir.resolve()
@@ -1038,6 +1078,16 @@ class JobService:
                 for member in zf.infolist():
                     target_root = job_dir if member.filename in required else workdir
                     self._safe_extract_member(zf, member, target_root)
+            # Closure reads metadata as JSON. Reject malformed uploads before
+            # acceptance or dispatch, rather than retaining a permanently busy
+            # job after otherwise successful execution and cleanup. Keep the
+            # original bytes for staging and evidence; validation never rewrites.
+            try:
+                metadata = self._load_json(job_dir / "metadata.json")
+            except ValueError as exc:
+                raise ValueError(f"metadata.json must contain valid UTF-8 JSON: {exc}") from exc
+            if not isinstance(metadata, dict):
+                raise ValueError("metadata.json must contain a JSON object")
             from evaluation_core.evaluation_contracts import validate_evaluation_contract
 
             input_profile = self._load_json(job_dir / "input_profile.json")
@@ -1149,14 +1199,16 @@ class JobService:
             case_id=case_id or comparison_manifest.get("caseId", ""),
             source_file_hashes=self._source_file_hashes(capsule_bytes),
         )
+        validation_time = datetime.now(timezone.utc)
         decision = admit_single(
-            task, classification, batch_auth, datetime.now(timezone.utc),
+            task, classification, batch_auth, validation_time,
             accepted_classifier_sha256=self.accepted_classifier_sha256,
             expected_contract_hash=getattr(self.dual_run_orchestrator, "_expected_contract_set_hash", None),
         )
         if not isinstance(decision, AllowedTask):
             self._write_log(job_dir, f"admission blocked: {decision.blocking_reason}")
-            raise AdmissionBlockedError(decision.blocking_reason, decision.reason, decision.action)
+            raise AdmissionBlockedError(decision.blocking_reason, decision.reason, decision.action,
+                details=decision.details, server_time_utc=validation_time.isoformat())
         self._atomic_write_json(job_dir / "classification.json", classification)
         self._atomic_write_json(job_dir / "batch-authorization.json", batch_auth)
 

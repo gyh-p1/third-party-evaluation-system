@@ -11,7 +11,7 @@ def validate_comparison_identity(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if manifest.get("kind") != "codeconvert-comparison-manifest":
         raise ValueError("comparison manifest kind is invalid")
-    if manifest.get("schemaVersion") != "1.0":
+    if manifest.get("schemaVersion") not in ("1.0", "1.1"):
         raise ValueError("comparison manifest schemaVersion is unsupported")
     mode = manifest.get("evaluationMode", "build-and-run")
     if mode not in ("build-and-run", "build-only"):
@@ -35,6 +35,7 @@ def validate_comparison_identity(
         )
 
     for role_name, role in (("source", source), ("target", target)):
+        _validate_phase_budgets(manifest, role, role_name)
         _required_text(role, "os", role_name)
         _required_text(role, "arch", role_name)
         _required_text(role, "artifactLanguage", role_name)
@@ -42,6 +43,10 @@ def validate_comparison_identity(
             command = role.get("runCommand")
             if not isinstance(command, (str, list)) or not command:
                 raise ValueError(f"{role_name}.runCommand is required")
+            continue
+        if "buildValidation" in role:
+            if "runCommand" in role:
+                raise ValueError(f"{role_name}.runCommand is forbidden in build-only mode")
             continue
         command_name = "buildCommand"
         command = role.get(command_name)
@@ -78,7 +83,7 @@ def validate_source_preflight_identity(
 ) -> None:
     from evaluation_core.evaluation_contracts import validate_evaluation_contract
     validate_evaluation_contract(manifest)
-    if manifest.get("kind") != "codeconvert-source-preflight-manifest" or manifest.get("schemaVersion") != "1.0":
+    if manifest.get("kind") != "codeconvert-source-preflight-manifest" or manifest.get("schemaVersion") not in ("1.0", "1.1"):
         raise ValueError("source preflight manifest kind/version is unsupported")
     if _required_text(manifest, "caseId", "preflight") != case_id:
         raise ValueError("request caseId must equal manifest caseId and classification case")
@@ -88,6 +93,7 @@ def validate_source_preflight_identity(
     if mode not in ("build-only", "build-and-run"):
         raise ValueError("source preflight requires an explicit evaluationMode")
     source = _role(manifest, "source")
+    _validate_phase_budgets(manifest, source, "source")
     _required_text(source, "arch", "source")
     if _required_text(source, "os", "source").lower() != source_os.lower():
         raise ValueError("request sourceOs conflicts with source.os")
@@ -100,6 +106,8 @@ def validate_source_preflight_identity(
     if len(parts) != 2 or _normalize_language(parts[0]) != language or any(_normalize_language(part) not in languages for part in parts):
         raise ValueError("conversionDirection must identify the source and intended target language")
     for key in (("buildCommand",) if mode == "build-only" else ("buildCommand", "runCommand")):
+        if key == "buildCommand" and "buildValidation" in source:
+            continue
         command = source.get(key)
         if not ((isinstance(command, str) and command.strip()) or (
             isinstance(command, list) and command and all(isinstance(arg, str) for arg in command) and command[0].strip()
@@ -114,6 +122,22 @@ def _role(manifest: dict[str, Any], name: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"comparison manifest {name} must be an object")
     return value
+
+
+def _validate_phase_budgets(manifest: dict[str, Any], role: dict[str, Any], owner: str) -> None:
+    from evaluation_core.phase_timeouts import PHASE_TIMEOUT_FIELDS, resolve_phase_timeouts
+    if manifest.get("schemaVersion") == "1.0" and any(name in role for name in (*PHASE_TIMEOUT_FIELDS, "captureRawOutput", "buildValidation")):
+        raise ValueError(f"{owner}: explicit phase budgets, capture or validation require manifest schemaVersion 1.1")
+    if "captureRawOutput" in role and type(role["captureRawOutput"]) is not bool:
+        raise ValueError(f"{owner}.captureRawOutput must be boolean")
+    if "buildValidation" in role:
+        from evaluation_core.build_validation_contract import validate_build_validation
+        validate_build_validation(role["buildValidation"])
+        if "buildCommand" in role or _normalize_language(str(role.get("artifactLanguage") or "")) != "powershell":
+            raise ValueError(f"{owner}: platform parser requires PowerShell and forbids a simultaneous buildCommand")
+    if manifest.get("evaluationMode") == "build-only" and "runTimeoutSeconds" in role:
+        raise ValueError(f"{owner}.runTimeoutSeconds is forbidden in build-only mode")
+    resolve_phase_timeouts(role, {})
 
 
 def _required_text(value: dict[str, Any], key: str, owner: str) -> str:

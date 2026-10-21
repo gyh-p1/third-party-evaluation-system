@@ -32,7 +32,28 @@ def recover_runner(request: Request, runner_id: str):
             status_code=409,
             detail=f"runner_not_quarantined:{state}",
         )
-    executor.submit(lifecycle.recover, profile)
+    service = request.app.state.job_service
+    if not service._submission_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="controller_operation_in_progress")
+    try:
+        if service.has_live_execution() or service.maintenance.pending:
+            raise HTTPException(status_code=409, detail="controller_operation_in_progress")
+        with service._activity_lock:
+            service._runner_recoveries.add(runner_id)
+        def recover():
+            try:
+                lifecycle.recover(profile)
+            finally:
+                with service._activity_lock:
+                    service._runner_recoveries.discard(runner_id)
+        try:
+            executor.submit(recover)
+        except Exception:
+            with service._activity_lock:
+                service._runner_recoveries.discard(runner_id)
+            raise
+    finally:
+        service._submission_lock.release()
     return {
         "runner_id": runner_id,
         "status": RunnerLifecycleState.PREPARING.value,

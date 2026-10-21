@@ -2,7 +2,8 @@
 #
 # 消费者：vm_agent/app/config.py :: load_settings()
 # 读取字段：server.host / server.port / storage.workspaces_dir /
-#           capabilities.languages / evidence.max_*
+#           capabilities.languages / probe_toolchain_versions /
+#           dependency_catalog / dependency_catalog_sha256 / evidence.max_*
 #
 # capabilities.languages 依据 2026-10-10 GET /api/runners 的 supportedLanguages，
 # 三台现役 runner 均为 python, powershell, c, cpp, go, dotnet, ruby。
@@ -15,6 +16,12 @@ storage:
   workspaces_dir: "../../../../.codeconvert-state/workspaces"
 
 capabilities:
+  # 可选：启动时以固定参数查询工具版本（每工具最多 2 s）；默认不启动探针。
+  # 只证明可用工具，ABI/SDK/链接器和实际构建所用工具仍须独立取证。
+  probe_toolchain_versions: false
+  # 可选：受批准离线供应目录，必须同时给精确 SHA pin；不导入、安装或下载包。
+  # dependency_catalog: "offline-catalog/catalog.json"
+  # dependency_catalog_sha256: "sha256:<维护方提供的64位小写摘要>"
   languages:
     - python
     - powershell

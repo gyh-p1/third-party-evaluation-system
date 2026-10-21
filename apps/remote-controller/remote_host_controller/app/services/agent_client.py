@@ -329,7 +329,7 @@ class AgentClient:
 
             raise StagingIntegrityError("role staging hash changed before Agent request")
         payload = {
-            "schemaVersion": "1.2" if manifest.get("evaluationMode") == "build-only" else (
+            "schemaVersion": "1.3" if any(name in manifest for name in ("buildTimeoutSeconds", "runTimeoutSeconds", "captureRawOutput", "buildValidation")) else "1.2" if manifest.get("evaluationMode") == "build-only" else (
                 "1.1" if input_profile.get("schemaVersion") == "1.1" else "1.0"
             ),
             "kind": "codeconvert-agent-run-request",
@@ -413,7 +413,7 @@ class AgentClient:
                 retryable=False,
             ) from exc
 
-        return _validate_evidence_identity(
+        canonical = _validate_evidence_identity(
             bundle,
             job_id=job_id,
             case_id=resolved_case_id,
@@ -421,6 +421,18 @@ class AgentClient:
             baseline_reference=baseline_reference,
             runner_profile=runner_profile,
         )
+        from remote_host_controller.app.services.raw_artifacts import persist_raw_artifacts
+        try:
+            from evaluation_core.build_validation_contract import parser_hashes_from_payload, verify_parser_evidence, is_legacy_powershell_parser
+            plan = payload["manifest"].get("buildValidation")
+            expected_parser_hashes = parser_hashes_from_payload(plan, payload["files"], {item["relativePath"] for item in input_profile.get("fixtures", [])}) if plan else None
+            verify_parser_evidence(canonical, plan, expected_parser_hashes,
+                legacy_parser=is_legacy_powershell_parser(payload["manifest"].get("buildCommand"), artifact_language))
+            persist_raw_artifacts(job_path, canonical, payload["manifest"])
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            raise AgentUnavailableError("parser/raw stream evidence could not be verified or persisted",
+                code="INVALID_EVIDENCE", retryable=False) from exc
+        return canonical
 
 
 def _load_role_files(
@@ -536,7 +548,7 @@ def _load_input_profile(job_dir: Path) -> dict[str, Any]:
 def _canonical_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     return {
         name: manifest[name]
-        for name in ("buildCommand", "runCommand", "timeoutSeconds", "evaluationMode")
+        for name in ("buildCommand", "runCommand", "timeoutSeconds", "buildTimeoutSeconds", "runTimeoutSeconds", "evaluationMode", "captureRawOutput", "buildValidation")
         if name in manifest
     }
 
@@ -547,13 +559,11 @@ def _agent_request_timeout_seconds(
     manifest: Mapping[str, Any],
     input_profile: Mapping[str, Any],
 ) -> float:
-    command_timeout = float(
-        manifest.get("timeoutSeconds")
-        or input_profile.get("timeoutSeconds")
-        or 20
-    )
-    command_phases = 2 if manifest.get("buildCommand") and manifest.get("evaluationMode") != "build-only" else 1
-    required_timeout = command_timeout * command_phases + AGENT_REQUEST_GRACE_SECONDS
+    from evaluation_core.phase_timeouts import resolve_phase_timeouts
+    budgets = resolve_phase_timeouts(manifest, input_profile)
+    build_seconds = budgets["build"] if manifest.get("buildCommand") or manifest.get("buildValidation") else 0
+    run_seconds = budgets["run"] if manifest.get("evaluationMode") != "build-only" else 0
+    required_timeout = build_seconds + run_seconds + AGENT_REQUEST_GRACE_SECONDS
     return max(float(configured_timeout), required_timeout)
 
 

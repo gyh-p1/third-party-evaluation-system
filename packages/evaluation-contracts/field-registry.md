@@ -2,7 +2,39 @@
 
 Canonical names apply to HTTP JSON, persisted JSON artifacts, MCP responses, and report data. Python internal identifiers may use `snake_case`, but public serialization must use the names below.
 
+## Candidate completion additions (2026-10-20)
+
+These extend the unreleased AgentRunRequest 1.3 / source and comparison manifests 1.1. Existing released schemas remain byte-identical. Diagnostic detail is the existing extensible envelope, not a new EvidenceBundle field. [Scope and regressions](../../docs/evaluator-optimization-completion-2026-10-20.md).
+
+| Field / kind | Owner / consumer | Meaning and constraints |
+|---|---|---|
+| `captureRawOutput` / role and Agent manifest | Author / VM Agent and Controller | Explicit boolean, false by default. True requests bounded original byte evidence; it does not authorize new execution or classify stream writers |
+| `buildValidation` / role and Agent manifest | Author / fixed platform syntax backend | kind=powershell-parser, schemaVersion=1.0, 1–128 unique source-relative files, optional interpreter=pwsh/powershell (default pwsh, no fallback). Mutually exclusive with buildCommand; no sample execution |
+| `RAW_STREAM_CAPTURE.detail` 1.0 | VM Agent / Controller receipt and closure | Exact phase/channel/ref, bounded contentBase64, captured digest/size, stream digest/size, captureComplete/truncated. Full rawArtifactRef only if complete/untruncated; prefixes never impersonate full streams. Decoder is semantic owner; no unrequested persistence or arbitrary paths |
+| `PLATFORM_PARSER_WITNESS.detail` | Fixed parser / Controller pre-comparison and closure | File hashes, bounded error locations/counts, interpreter and validator digest. Verification covers exact declared syntax inputs, not library loading; shell 0 without a witness cannot PASS |
+| `LEGACY_POWERSHELL_PARSER_UNVERIFIED` / diagnostic | Agent and Controller / independent build/code validity | Recognized generic PowerShell parser/-Command invocations retain their actual exit/streams, but no witnessed file consumption means inconclusive syntax, not a conversion defect or PASS |
+| `PROCESS_LAUNCH_PROVENANCE.detail` and launch fingerprints | VM Agent / original bundle and human layers | OS process snapshot and executable hash when observable; argv and offered stdin hashes. Snapshot OBSERVED does not establish application input consumption or individual output writers |
+| `abi`, `sdk`, `linker`, `toolchainDetailScope` / health toolchain inventory | Fixed system-tool queries / reviewer | Reported default target/installed SDK list/linker locator; not per-build flags or proof that linker actually ran. Unobserved values remain null |
+| `offlineDependencyInventory` / health; OfflineDependencyCatalog 1.0 | Platform supply maintainer / VM Agent | Pinned catalog and bounded artifact verification; declared availability, artifact status and installation verification remain separate. No imports, installers or downloads |
+| OracleConsumption 1.0 / GET oracle-consumption | Controller / reviewer | Frozen profile/input hashes, record/bundle/obligation links, NOT_REQUESTED/NOT_EVALUATED/ASSESSED/UNVERIFIED, original assessmentStatus, counts. Read-only; inputCoverage and branchCoverage remain UNVERIFIED |
+| `supportedRawStreamCaptureVersions`, `supportedBuildValidations`, `supportedOracleConsumptionVersions`, `supportedPowerShellParserInterpreters`, `acceptedClassifierSha256` / health | Actual running components / callers | Explicit candidate capability and trust identities; absence is not support. The accepted classifier set is exact, configurable and independent from contractSetHash |
+
+The global JobClosure 1.0 programOutputProvenance stays UNVERIFIED. More detailed bounded facts do not widen its published meaning or invent VERIFIED business provenance.
+
 ## Current platform additions (2026-10-11)
+
+2026-10-20 candidate additions (not deployed):
+
+| Field / kind | Owner / consumer | Meaning and constraints |
+|---|---|---|
+| `buildTimeoutSeconds`, `runTimeoutSeconds` / AgentRunRequest 1.3; SourcePreflightManifest 1.1; comparison manifest 1.1 | Author / Controller and VM Agent | Optional integer 1–3600; per-phase override of legacy manifest.timeoutSeconds, then InputProfile.timeoutSeconds, then 20. Build-only forbids run budget. Older schemas unchanged and reject these fields |
+| `artifacts[].name/path/applicable/status/reason`, `closureComplete`, `cleanupConfirmed` / JobArtifactReadiness 1.0 | Controller / GET job artifact-readiness | available/pending/missing/not-applicable/invalid; availability does not imply successful compilation, closure or cleanup. null cleanup is unknown. Snapshot across files is not atomic |
+| `details`, `serverTimeUtc` / admission error HTTP detail | Admission gate / submitter | Bounded differing identity fields and file names/counts; UTC instant actually used to validate authorization; no authorization values or source text echoed |
+| `supportedAgentRunRequestVersions`, `toolchainInventory` / Agent health and role identity snapshot | VM Agent / Controller and reviewer | Actual protocol versions; startup executable availability with optional bounded fixed version probes. Unknown version/ABI/SDK/linker remain null, not proof of the compiler selected by a submitted command |
+| `supportedComparisonManifestVersions`, `supportedSourcePreflightManifestVersions`, `supportedArtifactReadinessVersions` / Controller health | Controller / caller | Explicit supported input and read-only inventory protocol versions; absent lists do not imply support for newly added fields/routes |
+| `PHASE_TIMEOUT_BUDGETS`, `BUILD_TIMEOUT`, `COMMAND_INVOCATION`, `COMMAND_LAUNCH_FAILED` / collectorDiagnostics | VM Agent / independent stage diagnostics | Existing extensible diagnostic format. Effective frozen budgets, timeout distinct from compiler error, argv SHA (no inline code/environment), and OS launch phase/category. Input consumption remains UNVERIFIED |
+
+See [implementation and verification](../../docs/evaluator-optimization-2026-10-20.md) for compatibility and remaining work.
 
 These independent kinds do not widen previously published schemas. Actual consumers are in [the work package](../../docs/platform-revision.md); executed tests, environment and remaining acceptance are in [the regression record](../../docs/platform-regression-2026-10-11.md). `status` is scoped to its containing artifact; it is not an alias for a verdict.
 

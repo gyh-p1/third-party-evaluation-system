@@ -17,7 +17,7 @@ from typing import Any
 from evaluation_core.submission_admission import SANCTIONED_CLASSIFIER_SHA256
 from evaluation_core.contract_manifest import compute_contract_set_hash
 
-SANCTIONED = next(iter(SANCTIONED_CLASSIFIER_SHA256))
+SANCTIONED = sorted(SANCTIONED_CLASSIFIER_SHA256)[0]
 
 
 def valid_batch_authorization(**overrides: Any) -> dict[str, Any]:

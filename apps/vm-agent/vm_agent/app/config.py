@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,9 @@ class AgentSettings:
     max_file_bytes: int = 16 * 1024 * 1024
     max_snapshot_bytes: int = 64 * 1024 * 1024
     languages: tuple[str, ...] = ("python",)
+    probe_toolchain_versions: bool = False
+    dependency_catalog: Path | None = None
+    dependency_catalog_sha256: str | None = None
 
 
 def load_settings(config_path: str | Path | None = None) -> AgentSettings:
@@ -49,6 +53,19 @@ def load_settings(config_path: str | Path | None = None) -> AgentSettings:
     )
     if not languages:
         raise ValueError("capabilities.languages must not be empty")
+    probe_versions = capabilities.get("probe_toolchain_versions", False)
+    if not isinstance(probe_versions, bool):
+        raise ValueError("capabilities.probe_toolchain_versions must be boolean")
+    catalog_value, catalog_pin = capabilities.get("dependency_catalog"), capabilities.get("dependency_catalog_sha256")
+    catalog_path = None
+    if catalog_value is not None:
+        if not isinstance(catalog_value, str) or not catalog_value.strip() or not isinstance(catalog_pin, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", catalog_pin):
+            raise ValueError("dependency_catalog requires a path and exact SHA-256 pin")
+        catalog_path = Path(catalog_value)
+        if not catalog_path.is_absolute():
+            catalog_path = path.parent / catalog_path
+    elif catalog_pin is not None:
+        raise ValueError("dependency_catalog_sha256 requires dependency_catalog")
     configured_workspaces_dir = storage.get("workspaces_dir")
     if configured_workspaces_dir:
         workspaces_dir = Path(str(configured_workspaces_dir))
@@ -74,6 +91,9 @@ def load_settings(config_path: str | Path | None = None) -> AgentSettings:
             evidence.get("max_snapshot_bytes"), AgentSettings.max_snapshot_bytes, "max_snapshot_bytes"
         ),
         languages=languages,
+        probe_toolchain_versions=probe_versions,
+        dependency_catalog=catalog_path,
+        dependency_catalog_sha256=catalog_pin,
     )
 
 

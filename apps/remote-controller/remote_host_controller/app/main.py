@@ -9,6 +9,7 @@ from typing import Any, Mapping
 from fastapi import FastAPI
 
 from remote_host_controller.app.api.jobs import router as jobs_router
+from remote_host_controller.app.api.maintenance import router as maintenance_router
 from remote_host_controller.app.api.runners import router as runners_router
 from remote_host_controller.app.core.config import load_runner_profiles, load_settings
 from remote_host_controller.app.services.agent_client import AgentClient
@@ -99,6 +100,7 @@ def create_app(
         )
 
     background_executor: ThreadPoolExecutor | None = None
+    maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="controller-maintenance") if start_background else None
     job_worker = JobWorker() if start_background and lifecycle is not None else None
 
     @asynccontextmanager
@@ -108,6 +110,8 @@ def create_app(
             job_worker.shutdown()
         if background_executor is not None:
             background_executor.shutdown(wait=True, cancel_futures=False)
+        if maintenance_executor is not None:
+            maintenance_executor.shutdown(wait=True, cancel_futures=False)
 
     app = FastAPI(
         title="Remote Host Controller",
@@ -141,6 +145,7 @@ def create_app(
     app.state.agent_client = resolved_agent_client
     app.state.start_background = start_background
     app.state.job_worker = job_worker
+    app.state.maintenance_executor = maintenance_executor
     job_service.ready = job_service.ready and contract_manifest_error is None
     if start_background and lifecycle is not None and contract_manifest_error is None:
         background_executor = ThreadPoolExecutor(
@@ -163,15 +168,25 @@ def create_app(
             "contractSetHash": app.state.contract_set_hash,
             "supportedEvaluationModes": ["build-and-run", "build-only"],
             "supportedJobKinds": ["comparison", "source-preflight"],
+            "supportedComparisonManifestVersions": ["1.0", "1.1"],
+            "supportedSourcePreflightManifestVersions": ["1.0", "1.1"],
+            "supportedArtifactReadinessVersions": ["1.0"],
+            "supportedRawStreamCaptureVersions": ["1.0"],
+            "supportedBuildValidations": ["powershell-parser:1.0"],
+            "supportedOracleConsumptionVersions": ["1.0"],
+            "acceptedClassifierSha256": sorted(job_service.accepted_classifier_sha256),
             "implementationIdentity": job_service._controller_identity(),
             "runnerMode": app.state.runner_mode,
             "ready": job_service.ready and app.state.contract_manifest_error is None and not job_service._controller_identity()["restartRequired"],
             "comparison": asdict(settings.comparison),
             "runnerReadiness": runner_readiness,
+            "submissionReadiness": job_service.submission_readiness(),
+            "supportedMaintenanceActions": ["release-cleaned", "restore-and-release"],
         }
 
     app.include_router(jobs_router, prefix="/api")
     app.include_router(runners_router, prefix="/api")
+    app.include_router(maintenance_router, prefix="/api")
     return app
 
 

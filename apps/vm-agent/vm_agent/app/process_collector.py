@@ -47,11 +47,16 @@ def run_with_process_evidence(
             "stderr": str(exc),
             "duration_ms": int((time.perf_counter() - started) * 1000),
             "launch_failed": True,
+            "launch_error_errno": exc.errno,
+            "launch_error_winerror": getattr(exc, "winerror", None),
+            "launch_error_cwd_exists": cwd.is_dir(),
             "process_events": [],
             "process_limitations": [],
         }
 
     records: dict[int, dict[str, Any]] = {}
+    from vm_agent.app.launch_provenance import LaunchObservation
+    launch = LaunchObservation(process, args, cwd, stdin_text)
     lock = threading.Lock()
     stop = threading.Event()
     root_pid = process.pid
@@ -64,13 +69,15 @@ def run_with_process_evidence(
     )
     observer.start()
     try:
+        remaining_seconds = timeout_seconds - (time.perf_counter() - started)
         stdout, stderr, timed_out = communicate_bounded(
             process,
             input_bytes=stdin_text.encode("utf-8") if stdin_text is not None else None,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=max(0.001, remaining_seconds),
             max_output_bytes=max_output_bytes,
             terminate=lambda: _terminate_tree(root_pid),
         )
+        timed_out = timed_out or remaining_seconds <= 0
     finally:
         stop.set()
         observer.join(timeout=max(0.1, poll_seconds * 4))
@@ -94,10 +101,13 @@ def run_with_process_evidence(
         "stdout_size_bytes": stdout.size_bytes,
         "stdout_truncated": stdout.truncated,
         "stdout_capture_complete": stdout.complete,
+        "stdout_raw": stdout.content,
         "stderr_digest": stderr.digest,
         "stderr_size_bytes": stderr.size_bytes,
         "stderr_truncated": stderr.truncated,
         "stderr_capture_complete": stderr.complete,
+        "stderr_raw": stderr.content,
+        "launch_provenance": launch.finish(),
         "process_events": [
             {
                 "eventType": "process.lifecycle",

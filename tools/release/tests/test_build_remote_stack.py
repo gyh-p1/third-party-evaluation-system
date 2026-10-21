@@ -321,6 +321,17 @@ def test_repository_allowlist_and_locks_have_the_required_boundaries():
     destinations = [entry["destination"].replace("\\", "/").lower() for entry in config["files"]]
     assert len(sources) == len(set(sources))
     assert len(destinations) == len(set(destinations))
+    # The coordinated protocol upgrade must ship every schema referenced by
+    # the loader and both newly imported product modules, without shipping tests.
+    schema_sources = {
+        path.relative_to(repo_root).as_posix().lower()
+        for path in (repo_root / "packages/evaluation-contracts").rglob("*.schema.json")
+    }
+    assert schema_sources <= set(sources)
+    assert {
+        "packages/evaluation-core/evaluation_core/phase_timeouts.py",
+        "apps/remote-controller/remote_host_controller/app/services/artifact_readiness.py",
+    } <= set(sources)
     forbidden = [
         "/tests/", "__pycache__", ".pytest_cache", "/configs/", "/jobs/", "/logs/",
         "local-conversion-artifacts", "vm-agent-workspaces", "registry_collector.py",

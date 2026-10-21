@@ -21,14 +21,19 @@ CONTRACTS_DIR = (
 )
 
 SCHEMA_BY_KIND_VERSION = {
+    ("codeconvert-oracle-consumption", "1.0"): "oracle-consumption.schema.json",
+    ("codeconvert-offline-dependency-catalog", "1.0"): "offline-dependency-catalog.schema.json",
+    ("codeconvert-job-artifact-readiness", "1.0"): "job-artifact-readiness.schema.json",
     ("codeconvert-source-preflight-report", "1.0"): "source-preflight-report.schema.json",
     ("codeconvert-job-closure", "1.0"): "job-closure.schema.json",
     ("codeconvert-source-preflight-manifest", "1.0"): "source-preflight-manifest.schema.json",
+    ("codeconvert-source-preflight-manifest", "1.1"): "source-preflight-manifest-1.1.schema.json",
     ("codeconvert-job-annotation", "1.0"): "job-annotation.schema.json",
     ("codeconvert-agent-call-record", "1.0"): "agent-call-record.schema.json",
     ("codeconvert-agent-run-request", "1.0"): "agent-run-request.schema.json",
     ("codeconvert-agent-run-request", "1.1"): "agent-run-request-1.1.schema.json",
     ("codeconvert-agent-run-request", "1.2"): "agent-run-request-1.2.schema.json",
+    ("codeconvert-agent-run-request", "1.3"): "agent-run-request-1.3.schema.json",
     ("codeconvert-input-profile", "1.0"): "input-profile.schema.json",
     ("codeconvert-input-profile", "1.1"): "input-profile-1.1.schema.json",
     ("codeconvert-functional-profile", "1.0"): "functional-profile.schema.json",

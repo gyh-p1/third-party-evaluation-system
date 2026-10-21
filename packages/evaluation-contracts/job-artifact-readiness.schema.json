@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/job-artifact-readiness.schema.json",
+  "title": "JobArtifactReadiness 1.0", "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "jobId", "caseId", "jobStatus", "jobPhase", "closureBlocked", "closureComplete", "cleanupConfirmed", "artifacts", "checkedAt"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"}, "kind": {"const": "codeconvert-job-artifact-readiness"},
+    "jobId": {"type": "string", "minLength": 1}, "caseId": {"type": "string", "minLength": 1},
+    "jobStatus": {"type": "string"}, "jobPhase": {"type": "string"}, "closureBlocked": {"type": "boolean"},
+    "closureComplete": {"type": ["boolean", "null"]}, "cleanupConfirmed": {"type": ["boolean", "null"]},
+    "checkedAt": {"type": "string", "format": "date-time"},
+    "artifacts": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "path", "applicable", "status", "reason"],
+      "properties": {
+        "name": {"type": "string"}, "path": {"type": "string"}, "applicable": {"type": "boolean"},
+        "status": {"enum": ["available", "pending", "missing", "not-applicable", "invalid"]},
+        "reason": {"type": "string"}
+      }
+    }}
+  }
+}

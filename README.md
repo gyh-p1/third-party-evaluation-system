@@ -1,6 +1,9 @@
 # 第三方评估系统
 
 > 更新：2026-10-11
+> 2026-10-21：按审查修订维护审阅 scope 绑定、指纹取证不阻塞阶段时限、新 v3 默认固定端口保护；实际范围、兼容边界及回归见[修订记录](docs/evaluator-review-revision-2026-10-21.md)。候选源码未部署，不重评或改写 D4 历史结果。
+> 2026-10-20 续轮：原字节导出／闭环、正式平台 PowerShell 解析见证、旧式解析未验证门禁、oracle 消费索引、离线供应目录校验、工具／加载诊断及最终分类器 2.6 登记已落实；最终平台维护回归 **857 passed**，分类器 **79 tests OK**。候选源码未发布／部署，实际供应与隔离 VM 验收待进行；最新范围和证据见[开发收口](docs/evaluator-optimization-completion-2026-10-20.md)。通用业务输入消费及输出写入者仍按真实证据保留未知，不追认旧结果。
+> 2026-10-20：按 dataset-4 及两份故障归因报告实施首批评估优化：准入别名／差集／校验 UTC、AgentRunRequest 1.3 的阶段预算、逐件产物就绪 API、受限路径消噪 v3、执行与工具链取证及基线归因。源码与模拟回归完成，未发布／部署／真实 VM 复验；完整范围、结果和 E4/E6/E7 等剩余事项见 [开发记录](docs/evaluator-optimization-2026-10-20.md)。不沿用下方历史回归数；管理者可授权智能体按明确维护范围操作。
 > 2026-10-15：候选源码补通输出比较ignoredJsonPaths，新增显式启用的有限duration/PID/地址/端点端口token及跨通道身份关系保护，旧默认策略保持原样；用户限定授权本轮维护测试后，Python3.12.13下完整现有套件712项通过，未发布/部署。范围、源码和未验证事项见[缺陷修订记录](docs/defect-review-revision-2026-10-15.md)。下文历史通过数不替代本轮证据，维护测试不等于真实转换/VM验收。
 > 2026-10-13：已完成两类已见错误特征的诊断提示源码修订（hostfxr查找失败、精确驱动位置SyntaxError），原始流/退出/判定保留；根因不自动推定、ROOT自动补齐仍撤回。测试与部署未进行，见[范围与检查记录](docs/key-pitfalls-hardening-2026-10-13.md)。
 > 2026-10-12新增候选源码修订：流摘要对象、stdout/stderr差异引用、语义匹配人读小计、退出状态展示和request-only恢复取证，见[本轮优化说明](docs/dataset-2-guided-optimization-2026-10-12.md)。本轮按用户安排未运行测试/回归、未构建或部署；下列历史通过数不属于本次改动。
@@ -125,6 +128,7 @@ runner 名称、快照与就绪状态都可能变化。
 
 ## 6. 相关文档
 
+- [Controller 持久化 busy 的维护恢复](docs/controller-job-recovery.md)：待发布维护入口、凭据配置、清理确认/实际回滚与恢复回执；管理者可授权智能体执行，普通转换授权不自动包含维护。
 - 平台侧优化方向与能力缺口：[`docs/stages/stage3/`](../code_convert/docs/stages/stage3/README.md)
   （C0 C# schema、C1 processes 比较、C3 观测充分性、C5 分类器假阳性、C7 隔离证明）
 - 剥离原始规格：[Spec03 完整剥离清单](../code_convert/docs/stages/stage1/specs/verification-and-extraction.md)

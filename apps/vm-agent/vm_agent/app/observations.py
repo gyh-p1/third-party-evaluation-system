@@ -28,6 +28,7 @@ def reported_execution_diagnostics(
     cwd: Path,
 ) -> list[dict[str, Any]]:
     """Describe known stderr signatures without deciding their provenance or cause."""
+    load_diagnostics = reported_stage_diagnostics(execution_result, phase="execution", artifact_language=artifact_language)
     exit_code = execution_result.get("exit_code")
     stderr = execution_result.get("stderr", "")
     if (
@@ -38,7 +39,7 @@ def reported_execution_diagnostics(
         or not execution_result.get("stderr_capture_complete", True)
         or execution_result.get("stderr_truncated", False)
     ):
-        return []
+        return load_diagnostics
     language = artifact_language.strip().lower()
     if language in {"csharp", "dotnet", "c#"} and exit_code == 131 and all(
         marker in stderr for marker in (
@@ -46,7 +47,7 @@ def reported_execution_diagnostics(
             "Failed to resolve libhostfxr.dylib [not found]. Error code: 0x80008083",
         )
     ):
-        return [{
+        return load_diagnostics + [{
             "code": "DOTNET_HOST_LOOKUP_FAILURE_REPORTED",
             "severity": "warning", "dimension": None,
             "message": "stderr reports a .NET apphost lookup failure (exit 131, 0x80008083). "
@@ -55,20 +56,46 @@ def reported_execution_diagnostics(
     if len(run_args) < 2 or not re.fullmatch(
         r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", run_args[0].replace("\\", "/").rsplit("/", 1)[-1], re.IGNORECASE,
     ) or run_args[1].replace("\\", "/").rsplit("/", 1)[-1] != "run_case.py":
-        return []
+        return load_diagnostics
     driver_path = (cwd / run_args[1]).absolute().as_posix()
     has_driver_location = any(
         match.group(1).replace("\\", "/") == driver_path
         for match in re.finditer(r'^\s*File "([^"\r\n]+)", line \d+\s*$', stderr, re.MULTILINE)
     )
     if exit_code == 1 and has_driver_location and re.search(r"^SyntaxError:", stderr, re.MULTILINE):
-        return [{
+        return load_diagnostics + [{
             "code": "DRIVER_SYNTAX_ERROR_REPORTED",
             "severity": "warning", "dimension": None,
             "message": "stderr reports a SyntaxError at the invoked run_case.py. "
                        "Verify the approved driver bytes and output provenance before attributing a conversion difference.",
         }]
-    return []
+    return load_diagnostics
+
+
+def reported_stage_diagnostics(raw: dict, *, phase: str, artifact_language: str) -> list[dict[str, Any]]:
+    stderr = raw.get("stderr")
+    if (type(raw.get("exit_code")) is not int or raw["exit_code"] == 0 or raw.get("timed_out")
+            or raw.get("stderr_capture_complete", True) is not True or raw.get("stderr_truncated") or not isinstance(stderr, str)):
+        return []
+    language = artifact_language.strip().lower()
+    signature = None
+    if phase == "build" and re.search(r"\b(?:NETSDK\d{4}|NU\d{4})\b", stderr):
+        signature = "DOTNET_SDK_OR_RESTORE_FAILURE_REPORTED"
+    elif phase == "build" and re.search(r"(?m)(?:cannot find module providing package|no required module provides package|missing go\.sum entry)", stderr):
+        signature = "GO_DEPENDENCY_FAILURE_REPORTED"
+    elif phase == "execution" and language == "python" and re.search(r"(?m)^(?:ModuleNotFoundError|ImportError):", stderr):
+        signature = "PYTHON_DEPENDENCY_LOAD_FAILURE_REPORTED"
+    elif phase == "execution" and language == "ruby" and re.search(r"(?:cannot load such file|uninitialized constant).*(?:LoadError|NameError)|\(LoadError\)", stderr):
+        signature = "RUBY_DEPENDENCY_LOAD_FAILURE_REPORTED"
+    elif phase == "execution" and language in {"powershell", "ps", "ps1"} and re.search(r"\b(?:CommandNotFoundException|Modules_ModuleNotFound|CouldNotAutoloadMatchingModule)\b", stderr):
+        signature = "POWERSHELL_DEPENDENCY_LOAD_FAILURE_REPORTED"
+    elif phase == "execution" and language in {"dotnet", "csharp", "c#"} and re.search(r"\bSystem\.(?:IO\.(?:FileNotFoundException|FileLoadException)|TypeLoadException)\b", stderr):
+        signature = "DOTNET_DEPENDENCY_LOAD_FAILURE_REPORTED"
+    if signature is None:
+        return []
+    return [{"code": signature, "severity": "warning", "dimension": None,
+        "message": "Complete stderr reports a dependency/loader signature at this stage; verify original evidence before assigning source, conversion, or environment responsibility.",
+        "detail": {"phase": phase, "artifactLanguage": language, "attribution": "UNVERIFIED"}}]
 
 
 @dataclass(frozen=True)

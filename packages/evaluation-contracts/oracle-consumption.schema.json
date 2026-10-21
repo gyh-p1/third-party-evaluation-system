@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeconvert.local/contracts/evaluation/oracle-consumption.schema.json",
+  "title": "OracleConsumption 1.0", "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "jobId", "caseId", "inputProfileHash", "functionalProfileHash", "consumptionStatus", "assessmentStatus", "reason", "assessmentRef", "obligationCount", "criticalObligationCount", "assertionCount", "declaredDimensions", "inputCoverage", "branchCoverage", "checkedAt"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"}, "kind": {"const": "codeconvert-oracle-consumption"},
+    "jobId": {"type": "string", "minLength": 1}, "caseId": {"type": "string", "minLength": 1},
+    "inputProfileHash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+    "functionalProfileHash": {"type": ["string", "null"], "pattern": "^sha256:[a-f0-9]{64}$"},
+    "consumptionStatus": {"enum": ["NOT_REQUESTED", "NOT_EVALUATED", "ASSESSED", "UNVERIFIED"]},
+    "assessmentStatus": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "UNVERIFIED", "NOT_APPLICABLE"]},
+    "reason": {"type": "string"}, "assessmentRef": {"enum": ["functional_assessment.json", "evaluation_report.json", null]},
+    "obligationCount": {"type": "integer", "minimum": 0}, "criticalObligationCount": {"type": "integer", "minimum": 0},
+    "assertionCount": {"type": "integer", "minimum": 0}, "declaredDimensions": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "inputCoverage": {"const": "UNVERIFIED"}, "branchCoverage": {"const": "UNVERIFIED"},
+    "checkedAt": {"type": "string", "format": "date-time"}
+  }
+}

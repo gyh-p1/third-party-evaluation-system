@@ -25,6 +25,7 @@ from vm_agent.app.observations import build_observations, reported_execution_dia
 from vm_agent.app.process_collector import run_with_process_evidence
 from vm_agent.app.capabilities import detect_agent_capabilities, normalize_system_name
 from evaluation_core.contract_manifest import build_contract_set_manifest
+from evaluation_core.phase_timeouts import resolve_phase_timeouts
 
 
 AGENT_VERSION = "1.0.0"
@@ -41,7 +42,10 @@ def create_app(
     settings = load_settings(config_path)
     resolved_workspaces_dir = Path(workspaces_dir) if workspaces_dir is not None else settings.workspaces_dir
     resolved_workspaces_dir.mkdir(parents=True, exist_ok=True)
-    capabilities = (capability_detector or detect_agent_capabilities)(settings.languages)
+    capabilities = capability_detector(settings.languages) if capability_detector else detect_agent_capabilities(
+        settings.languages, probe_versions=settings.probe_toolchain_versions)
+    from vm_agent.app.dependency_catalog import inspect_dependency_catalog
+    dependency_inventory = inspect_dependency_catalog(settings.dependency_catalog, settings.dependency_catalog_sha256)
     contract_set_hash = build_contract_set_manifest()["contractSetHash"]
     from evaluation_core.implementation_identity import implementation_identity
     startup_identity = implementation_identity("vmAgent", Path(__file__).resolve().parents[1])
@@ -75,6 +79,12 @@ def create_app(
             "implementationIdentity": {**startup_identity, "restartRequired": not current["available"] or current != startup_identity},
             "contractSetHash": contract_set_hash,
             "supportedEvaluationModes": ["build-and-run", "build-only"],
+            "supportedAgentRunRequestVersions": ["1.0", "1.1", "1.2", "1.3"],
+            "supportedRawStreamCaptureVersions": ["1.0"],
+            "supportedBuildValidations": ["powershell-parser:1.0"] if "powershell" in capabilities["languages"] else [],
+            "supportedPowerShellParserInterpreters": sorted({item["executableName"] for item in capabilities.get("toolchainInventory", []) if item.get("language") == "powershell"}),
+            "toolchainInventory": list(capabilities.get("toolchainInventory", [])),
+            "offlineDependencyInventory": dependency_inventory,
             "os": capabilities["os"],
             "arch": capabilities["arch"],
             "languages": list(capabilities["languages"]),
@@ -156,6 +166,7 @@ def create_app(
         dimensions = set() if build_only else set(observation_policy.get("dimensions") or ["output"])
         process_result: dict[str, Any] | None = None
         execution_result: dict[str, Any] | None = None
+        build_capture_result: dict[str, Any] | None = None
         filesystem_before = None
         filesystem_initial_error = False
         if "filesystem" in dimensions:
@@ -178,6 +189,12 @@ def create_app(
                 })
 
         def respond(build: dict, execution: dict) -> dict:
+            from vm_agent.app.launch_provenance import launch_diagnostic
+            for phase, raw in (("build", build_capture_result), ("execution", execution_result)):
+                if raw is not None:
+                    diagnostic = launch_diagnostic(raw, phase)
+                    if diagnostic:
+                        collector_diagnostics.append(diagnostic)
             if build_only:
                 observations = {
                     name: {"status": "not-applicable", "events": [],
@@ -210,6 +227,8 @@ def create_app(
                 baseline_reference=baseline_reference,
                 runtime_context=runtime_context,
                 workspace=workspace,
+                raw_captures={"build": build_capture_result, "execution": execution_result}
+                if manifest.get("captureRawOutput") is True else None,
             )
             if isinstance(run_id, str):
                 if len(idempotency_cache) >= MAX_IDEMPOTENCY_CACHE_ENTRIES:
@@ -217,15 +236,44 @@ def create_app(
                 idempotency_cache[run_id] = (request_hash, result)
             return result
 
-        timeout_seconds = int(
-            manifest.get("timeoutSeconds") or input_profile.get("timeoutSeconds") or 20
-        )
+        budgets = resolve_phase_timeouts(manifest, input_profile)
+        collector_diagnostics.append({
+            "code": "PHASE_TIMEOUT_BUDGETS", "severity": "info", "dimension": None,
+            "message": "Effective build/run budgets; transport deadline is owned by the Controller.",
+            "detail": {"buildTimeoutSeconds": budgets["build"], "buildTimeoutSource": budgets["buildSource"],
+                       "runTimeoutSeconds": None if build_only else budgets["run"],
+                       "runTimeoutSource": None if build_only else budgets["runSource"]},
+        })
         execution_cwd = _resolve_execution_cwd(
             workspace, input_profile.get("workingDirectory") or "workspace"
         )
 
         build_command = manifest.get("buildCommand")
+        validation_plan = manifest.get("buildValidation")
+        from evaluation_core.build_validation_contract import is_legacy_powershell_parser, LEGACY_PARSER_DIAGNOSTIC
+        if validation_plan is None and is_legacy_powershell_parser(build_command, str((baseline_reference or {}).get("artifactLanguage") or "")):
+            collector_diagnostics.append({"code": LEGACY_PARSER_DIAGNOSTIC, "severity": "error", "dimension": None,
+                "message": "Legacy PowerShell parser command has no platform file-consumption witness; exit 0 alone does not certify syntax. Use the advertised fixed parser for witnessed validation."})
+        validation_stdin = None
+        validation_expected = None
+        if validation_plan is not None:
+            from vm_agent.app.build_validation import prepare_powershell_validation
+            if str((baseline_reference or {}).get("artifactLanguage") or "").lower() not in {"powershell", "ps", "ps1"}:
+                _invalid_package("platform PowerShell parser requires PowerShell artifact identity")
+            try:
+                from evaluation_core.build_validation_contract import validate_build_validation
+                validate_build_validation(validation_plan)
+                fixture_paths = {item["relativePath"] for item in input_profile.get("fixtures", [])}
+                artifact_paths = {item["path"] for item in payload["files"]} - fixture_paths
+                script_paths = {path for path in artifact_paths if Path(path).suffix.lower() in {".ps1", ".psm1", ".psd1"}}
+                if not set(validation_plan["files"]) <= artifact_paths or not script_paths <= set(validation_plan["files"]):
+                    raise ValueError("parser plan must cover all staged PowerShell scripts and cannot validate only fixtures")
+                build_command, validation_stdin, validation_expected = prepare_powershell_validation(validation_plan, workspace)
+            except ValueError as exc:
+                _invalid_package(str(exc))
         if build_command:
+            collector_diagnostics.append(_command_invocation_diagnostic(
+                build_command, phase="build", cwd=execution_cwd, workspace=workspace))
             # Detect undeclared build prerequisites before running the verbatim
             # contract command. Findings are advisory: the build still runs so
             # real compiler diagnostics are preserved, but a missing build shell
@@ -255,14 +303,28 @@ def create_app(
 
             build_start = _utc_now()
             build_raw = _run_command(
-                build_command, cwd=execution_cwd, timeout_seconds=timeout_seconds,
-                environment=input_profile.get("environment") or {},
+                build_command, cwd=execution_cwd, timeout_seconds=budgets["build"],
+                environment={} if validation_plan is not None else input_profile.get("environment") or {},
                 max_output_bytes=settings.max_output_bytes,
+                **({"stdin_text": validation_stdin} if validation_plan is not None else {}),
             )
+            if validation_plan is not None:
+                from vm_agent.app.build_validation import finalize_powershell_validation
+                build_raw = finalize_powershell_validation(build_raw, validation_expected, interpreter=validation_plan.get("interpreter", "pwsh"))
+                collector_diagnostics.extend(build_raw["validation_diagnostics"])
             build_end = _utc_now()
+            build_capture_result = build_raw
+            from vm_agent.app.observations import reported_stage_diagnostics
+            collector_diagnostics.extend(reported_stage_diagnostics(build_raw, phase="build",
+                artifact_language=str((baseline_reference or {}).get("artifactLanguage") or "")))
+            if build_raw.get("launch_failed"):
+                collector_diagnostics.append(_launch_failure_diagnostic(build_raw, "build"))
             phase_events.append({"phase": "BUILDING_" + run_role.upper(), "startedAt": build_start, "endedAt": build_end})
 
             if build_raw.get("timed_out"):
+                collector_diagnostics.append({"code": "BUILD_TIMEOUT", "severity": "error", "dimension": None,
+                    "message": "Build exceeded its frozen budget; this alone does not establish a compiler error.",
+                    "detail": {"timeoutSeconds": budgets["build"]}})
                 execution = _evidence_execution(status="blocked", exit_code=None, duration_ms=0, timed_out=False,
                                            stdout="", stderr="build timed out")
                 build = _evidence_build(build_raw, status="failed")
@@ -296,11 +358,13 @@ def create_app(
 
         run_start = _utc_now()
         run_args = _command_args(run_command) + list(input_profile.get("argv") or [])
+        collector_diagnostics.append(_command_invocation_diagnostic(
+            run_args, phase="run", cwd=execution_cwd, workspace=workspace))
         if "processes" in dimensions:
             process_result = run_with_process_evidence(
                 run_args,
                 cwd=execution_cwd,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=budgets["run"],
                 environment=input_profile.get("environment") or {},
                 stdin_text=input_profile.get("stdin"),
                 max_output_bytes=settings.max_output_bytes,
@@ -310,12 +374,14 @@ def create_app(
             run_raw = _run_command(
                 run_args,
                 cwd=execution_cwd,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=budgets["run"],
                 environment=input_profile.get("environment") or {},
                 stdin_text=input_profile.get("stdin"),
                 max_output_bytes=settings.max_output_bytes,
             )
         execution_result = run_raw
+        if run_raw.get("launch_failed"):
+            collector_diagnostics.append(_launch_failure_diagnostic(run_raw, "run"))
         collector_diagnostics.extend(reported_execution_diagnostics(
             run_raw,
             artifact_language=str((baseline_reference or {}).get("artifactLanguage") or ""),
@@ -461,13 +527,17 @@ def _run_command(
             shell=False,
             env={**os.environ, **(environment or {})},
         )
+        from vm_agent.app.launch_provenance import LaunchObservation
+        launch = LaunchObservation(process, args, cwd, stdin_text)
+        remaining_seconds = timeout_seconds - (time.perf_counter() - start)
         stdout, stderr, timed_out = communicate_bounded(
             process,
             input_bytes=stdin_text.encode("utf-8") if stdin_text is not None else None,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=max(0.001, remaining_seconds),
             max_output_bytes=max_output_bytes,
             terminate=process.kill,
         )
+        timed_out = timed_out or remaining_seconds <= 0
         duration_ms = int((time.perf_counter() - start) * 1000)
         return {
             "success": process.returncode == 0 and not timed_out,
@@ -480,10 +550,13 @@ def _run_command(
             "stdout_size_bytes": stdout.size_bytes,
             "stdout_truncated": stdout.truncated,
             "stdout_capture_complete": stdout.complete,
+            "stdout_raw": stdout.content,
             "stderr_digest": stderr.digest,
             "stderr_size_bytes": stderr.size_bytes,
             "stderr_truncated": stderr.truncated,
             "stderr_capture_complete": stderr.complete,
+            "stderr_raw": stderr.content,
+            "launch_provenance": launch.finish(),
         }
     except OSError as exc:
         duration_ms = int((time.perf_counter() - start) * 1000)
@@ -494,6 +567,9 @@ def _run_command(
             "stderr": str(exc),
             "duration_ms": duration_ms,
             "launch_failed": True,
+            "launch_error_errno": exc.errno,
+            "launch_error_winerror": getattr(exc, "winerror", None),
+            "launch_error_cwd_exists": cwd.is_dir(),
         }
 
 
@@ -520,6 +596,38 @@ def _command_args(command: Any) -> list[str]:
     if isinstance(command, str):
         return shlex.split(command, posix=platform.system() != "Windows")
     raise HTTPException(status_code=400, detail="command must be a string or string list")
+
+
+def _command_invocation_diagnostic(command: Any, *, phase: str, cwd: Path, workspace: Path) -> dict:
+    """Trace argv identity without exposing inline code, stdin or environment."""
+    args = resolve_workspace_executable(_command_args(command), cwd=cwd)
+    digest = _canonical_request_hash({"argv": args})
+    return {
+        "code": "COMMAND_INVOCATION", "severity": "info", "dimension": None,
+        "message": "Invocation identity is recorded; process exit alone does not prove the intended file was consumed.",
+        "detail": {"phase": phase, "shell": False, "argvDigest": digest, "argumentCount": len(args),
+                   "commandRepresentation": "argv" if isinstance(command, list) else "legacy-string",
+                   "workingDirectory": cwd.relative_to(workspace).as_posix(),
+                   "inputConsumption": "UNVERIFIED"},
+    }
+
+
+def _launch_failure_diagnostic(raw: dict, phase: str) -> dict:
+    import errno
+    if raw.get("launch_error_cwd_exists") is False:
+        category = "working-directory-unavailable"
+    elif raw.get("launch_error_errno") == errno.ENOENT:
+        category = "executable-not-found"
+    elif raw.get("launch_error_errno") == errno.EACCES:
+        category = "permission-denied"
+    else:
+        category = "os-launch-error"
+    return {
+        "code": "COMMAND_LAUNCH_FAILED", "severity": "error", "dimension": None,
+        "message": "The process did not start; no compiler or program exit code was obtained.",
+        "detail": {"phase": phase, "category": category,
+                   "errno": raw.get("launch_error_errno"), "winerror": raw.get("launch_error_winerror")},
+    }
 
 
 def _successful_skipped_step() -> dict:
@@ -613,6 +721,7 @@ def _evidence_response(
     baseline_reference: dict[str, Any] | None,
     runtime_context: dict[str, Any] | None,
     workspace: Path,
+    raw_captures: dict[str, dict | None] | None = None,
 ) -> dict:
     from evaluation_core.baseline_reference_builder import build_baseline_reference
     from evaluation_core.evidence_builder import (
@@ -648,6 +757,13 @@ def _evidence_response(
         baseline = dict(baseline_reference)
         baseline["collectorVersion"] = COLLECTOR_VERSION
         baseline["agentVersion"] = AGENT_VERSION
+    for diagnostic in collector_diagnostics:
+        if diagnostic.get("code") == "PROCESS_LAUNCH_PROVENANCE":
+            detail = diagnostic.get("detail", {})
+            if detail.get("status") == "OBSERVED" and detail.get("osExecutableSha256"):
+                baseline["toolchainFingerprint"] = dict(baseline.get("toolchainFingerprint") or {})
+                baseline["toolchainFingerprint"][detail["phase"] + ".osExecutableSha256"] = detail["osExecutableSha256"]
+                baseline["toolchainFingerprint"][detail["phase"] + ".osExecutableName"] = detail["osExecutableName"]
 
     if (
         baseline.get("os") != runtime["os"]
@@ -674,6 +790,11 @@ def _evidence_response(
         "stdout": _bounded_stream_evidence(execution, "stdout", build_stream_evidence),
         "stderr": _bounded_stream_evidence(execution, "stderr", build_stream_evidence),
     }
+    if raw_captures:
+        from evaluation_core.raw_streams import attach_raw_streams
+        for phase, step in (("build", canonical_build), ("execution", canonical_execution)):
+            attach_raw_streams(role=run_role, phase=phase, raw=raw_captures.get(phase),
+                step=step, diagnostics=collector_diagnostics)
     return build_validated_evidence_bundle(
         job_id=job_id,
         case_id=case_id,

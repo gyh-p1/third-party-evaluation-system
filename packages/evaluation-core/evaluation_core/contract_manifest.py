@@ -16,9 +16,9 @@ class ContractManifestError(ValueError):
 
 OFFICIAL_CONTRACTS = {
     "SourcePreflightReport": "source-preflight-report.schema.json",
-    "SourcePreflightManifest": "source-preflight-manifest.schema.json",
+    "SourcePreflightManifest": "source-preflight-manifest-1.1.schema.json",
     "JobClosure": "job-closure.schema.json",
-    "AgentRunRequest": "agent-run-request-1.2.schema.json",
+    "AgentRunRequest": "agent-run-request-1.3.schema.json",
     "EvidenceBundle": "evidence-bundle.schema.json",
     "EvaluationReport": "evaluation-report-3.2.schema.json",
     "BatchProgress": "batch-progress-2.0.schema.json",

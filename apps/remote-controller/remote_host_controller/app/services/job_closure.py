@@ -30,7 +30,7 @@ def render_evidence_layers(job_dir: Path) -> str:
             if not isinstance(manifest, dict):
                 manifest = {}
             role_manifest = manifest.get(role)
-            build_status = assess_build(bundle) if isinstance(role_manifest, dict) and role_manifest.get("buildCommand") else "UNVERIFIED / build command not supplied"
+            build_status = assess_build(bundle) if isinstance(role_manifest, dict) and (role_manifest.get("buildCommand") or role_manifest.get("buildValidation")) else "UNVERIFIED / build command not supplied"
             build = bundle.get("build") or {}
             execution = bundle.get("execution", {})
             lines.append(
@@ -38,6 +38,20 @@ def render_evidence_layers(job_dir: Path) -> str:
                 f"build.exitCode={build.get('exitCode')}; execution={execution.get('status', 'unavailable')}; "
                 f"exitCode={execution.get('exitCode')}; timedOut={execution.get('timedOut')}."
             )
+            raw_refs = [item.get("detail", {}).get("artifactRef") for item in bundle.get("collectorDiagnostics", []) if item.get("code") == "RAW_STREAM_CAPTURE"]
+            if raw_refs:
+                lines.append(f"- {role}: original byte records: " + ", ".join(str(reference) for reference in raw_refs) +
+                    "; .prefix.bin is retained prefix only. Download/readiness and closure checks are separate.")
+            for diagnostic in bundle.get("collectorDiagnostics", []):
+                detail = diagnostic.get("detail") or {}
+                if diagnostic.get("code") == "PROCESS_LAUNCH_PROVENANCE":
+                    lines.append(f"- {role}/{detail.get('phase')}: OS launch snapshot={detail.get('status')}; executable={detail.get('osExecutableName')}; "
+                        f"sha256={detail.get('osExecutableSha256')}; offered stdin digest={detail.get('stdinDigest')}. "
+                        "Offered input does not prove application consumption; output may include descendants.")
+                elif diagnostic.get("code") == "PLATFORM_PARSER_WITNESS":
+                    lines.append(f"- {role}: platform parser scope=syntax-only; files={len(detail.get('files', []))}; "
+                        f"parse errors={detail.get('parseErrorCount')}; validator={detail.get('validatorScriptDigest')}. "
+                        "This does not verify module loading or script execution.")
     assessment_path = job_dir / "functional_assessment.json"
     try:
         if assessment_path.is_file():
@@ -52,6 +66,14 @@ def render_evidence_layers(job_dir: Path) -> str:
                 status = "UNVERIFIED / not requested"
     except (OSError, ValueError, KeyError, TypeError):
         status = "UNVERIFIED / unreadable assessment"
+    try:
+        from remote_host_controller.app.services.oracle_consumption import oracle_consumption
+        state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+        consumed = oracle_consumption(job_dir, state)
+        lines.append(f"- Independent oracle record: {consumed['consumptionStatus']}; profile={consumed['functionalProfileHash']}; "
+            f"obligations={consumed['obligationCount']}; assertions={consumed['assertionCount']}; input/branch coverage=UNVERIFIED.")
+    except (OSError, ValueError, KeyError, TypeError):
+        lines.append("- Independent oracle record: UNVERIFIED / record identity unavailable.")
     lines.extend([f"- Frozen oracle assertions: {status}.",
         "- Program-versus-driver output provenance: UNVERIFIED without independent evidence.",
         "- Comparison verdicts describe the configured observable comparison only; they do not establish full business coverage.",
@@ -94,6 +116,7 @@ def close_job(job_dir: Path, state: dict) -> dict:
     manifest_name = "source_preflight_manifest.json" if state.get("job_kind") == "source-preflight" else "comparison_manifest.json"
     required = [manifest_name, "input_profile.json", "metadata.json", "request.json", "staging-manifest.json", "classification.json",
                 "batch-authorization.json", "evaluation_report.json", "evaluation_report.md"]
+    raw_artifact_paths: set[str] = set()
     if state.get("attempted_roles"):
         required.append("lifecycle.jsonl")
     roles = {}
@@ -170,11 +193,15 @@ def close_job(job_dir: Path, state: dict) -> dict:
                 request = validate_evaluation_contract(json.loads((job_dir / "evidence" / (role + "-request.json")).read_text(encoding="utf-8")))
                 if request.get("kind") != "codeconvert-agent-run-request" or request["jobId"] != state["job_id"] or request["caseId"] != state["case_id"] or request["runRole"] != role or request["inputProfile"] != profile:
                     raise ValueError("request identity/frozen profile mismatch")
-                frozen_commands = {key: manifest[role][key] for key in ("buildCommand", "runCommand", "timeoutSeconds") if manifest[role].get(key)}
-                if state.get("evaluation_mode") == "build-only":
-                    frozen_commands["evaluationMode"] = "build-only"
+                from remote_host_controller.app.services.dual_run_orchestrator import _make_agent_manifest
+                frozen_commands = _make_agent_manifest(manifest[role], build_only=state.get("evaluation_mode") == "build-only")
                 if request["manifest"] != frozen_commands:
                     raise ValueError("request commands differ from the frozen manifest")
+                from evaluation_core.build_validation_contract import parser_hashes_from_payload, verify_parser_evidence, is_legacy_powershell_parser
+                plan = request["manifest"].get("buildValidation")
+                expected_parser = parser_hashes_from_payload(plan, request["files"], {item["relativePath"] for item in profile.get("fixtures", [])}) if plan else None
+                verify_parser_evidence(bundle, plan, expected_parser,
+                    legacy_parser=is_legacy_powershell_parser(request["manifest"].get("buildCommand"), request["baselineReference"]["artifactLanguage"]))
                 from evaluation_core.input_profile_builder import compute_input_profile_hash
                 if not staging or request["baselineReference"]["artifactHash"] != staging["roles"][role]["artifactHash"] or request["baselineReference"]["inputProfileHash"] != compute_input_profile_hash(profile):
                     raise ValueError("request baseline differs from frozen artifact/input identity")
@@ -186,6 +213,13 @@ def close_job(job_dir: Path, state: dict) -> dict:
                     raise ValueError("raw response differs from the canonical evidence object")
                 if json.loads((job_dir / "evidence" / (role + "-response.body")).read_bytes()) != response:
                     raise ValueError("response body differs from the parsed original response")
+                from evaluation_core.raw_streams import verify_raw_capture_request
+                for relative, original in verify_raw_capture_request(bundle, request["manifest"]).items():
+                    required.append(relative)
+                    raw_artifact_paths.add(relative)
+                    raw_path = job_dir / relative
+                    if raw_path.is_symlink() or not raw_path.resolve().is_relative_to(job_dir.resolve()) or raw_path.read_bytes() != original:
+                        raise ValueError("raw byte artifact differs from the original response envelope")
             except Exception as exc:
                 issues.append(role + "-request-evidence-link-invalid: " + str(exc))
         try:
@@ -194,7 +228,7 @@ def close_job(job_dir: Path, state: dict) -> dict:
             baseline_status = "UNVERIFIED"
             issues.append("source-oracle-invalid: " + str(exc))
         roles[role] = {
-            "build": assess_build(bundle) if manifest.get(role, {}).get("buildCommand") else "inconclusive",
+            "build": assess_build(bundle) if manifest.get(role, {}).get("buildCommand") or manifest.get(role, {}).get("buildValidation") else "inconclusive",
             "execution": execution.get("status", "unavailable"),
             "frozenSourceObligations": baseline_status,
         }
@@ -205,7 +239,7 @@ def close_job(job_dir: Path, state: dict) -> dict:
             continue
         try:
             content = path.read_bytes()
-            if not content and path.suffix != ".body":
+            if not content and path.suffix != ".body" and relative not in raw_artifact_paths:
                 raise ValueError("empty required structured artifact")
             if path.suffix == ".json":
                 json.loads(content)

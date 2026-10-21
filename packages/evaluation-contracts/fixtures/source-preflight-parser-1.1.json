@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "1.1", "kind": "codeconvert-source-preflight-manifest", "caseId": "safe-parser-example",
+  "conversionDirection": "powershell-to-go", "evaluationMode": "build-only", "inputProfileRef": "input_profile.json",
+  "source": {
+    "os": "windows", "arch": "x64", "artifactLanguage": "powershell", "buildTimeoutSeconds": 30,
+    "captureRawOutput": true,
+    "buildValidation": {"kind": "powershell-parser", "schemaVersion": "1.0", "files": ["script.ps1"]}
+  }
+}

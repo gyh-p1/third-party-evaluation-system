@@ -8,6 +8,10 @@ def derive_evaluation_verdict(
     target_bundle: dict[str, Any] | None,
     comparison_result: dict[str, Any] | None,
 ) -> dict[str, str]:
+    if any(item.get("code") in {"BUILD_VALIDATION_INVALID", "LEGACY_POWERSHELL_PARSER_UNVERIFIED"}
+           for bundle in (source_bundle, target_bundle) if bundle
+           for item in bundle.get("collectorDiagnostics", [])):
+        return _result("blocked", "inconclusive", "Platform syntax validation did not establish a complete file-consumption witness.")
     source_build = _status(source_bundle, "build")
     source_execution = _status(source_bundle, "execution")
     if source_build == "failed":

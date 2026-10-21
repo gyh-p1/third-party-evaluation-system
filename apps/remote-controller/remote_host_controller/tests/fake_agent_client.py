@@ -27,6 +27,10 @@ class FakeAgentClient:
             "languages": ["python", "cpp", "c", "go", "powershell", "dotnet"],
             "supportedEvidenceDimensions": ["output", "filesystem", "processes"],
             "supportedEvaluationModes": ["build-and-run", "build-only"],
+            "supportedAgentRunRequestVersions": ["1.0", "1.1", "1.2", "1.3"],
+            "supportedRawStreamCaptureVersions": ["1.0"],
+            "supportedBuildValidations": ["powershell-parser:1.0"],
+            "supportedPowerShellParserInterpreters": ["pwsh", "powershell"],
         }
         self.capabilities_by_url = capabilities_by_url or {}
         self._source_response = source_response or _make_default_run_response("source")
@@ -66,7 +70,7 @@ class FakeAgentClient:
             from evaluation_core.evaluation_contracts import CONTRACTS_DIR
             request = json.loads((CONTRACTS_DIR / "fixtures/minimal-agent-run-request.json").read_text(encoding="utf-8"))
             request.update(jobId=job_id, caseId=case_id or job_id, runRole=run_role, manifest=manifest, inputProfile=profile)
-            request["schemaVersion"] = "1.2" if manifest.get("evaluationMode") == "build-only" else "1.1" if profile["schemaVersion"] == "1.1" else "1.0"
+            request["schemaVersion"] = "1.3" if any(name in manifest for name in ("buildTimeoutSeconds", "runTimeoutSeconds", "captureRawOutput", "buildValidation")) else "1.2" if manifest.get("evaluationMode") == "build-only" else "1.1" if profile["schemaVersion"] == "1.1" else "1.0"
             root = job_path / "workdir" / run_role
             request["files"] = [{"path": path.relative_to(root).as_posix(), "contentBase64": base64.b64encode(path.read_bytes()).decode("ascii")}
                                 for path in sorted(root.rglob("*")) if path.is_file()]

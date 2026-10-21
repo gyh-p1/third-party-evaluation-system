@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from evaluation_core.contract_manifest import compute_contract_set_hash
+from evaluation_core.submission_admission import SANCTIONED_CLASSIFIER_SHA256
 from remote_host_controller.app.main import create_app
 from remote_host_controller.app.services.job_service import ControllerNotReadyError
 
@@ -18,6 +19,9 @@ def test_health_reports_controller_identity():
     # `checkedAt` is a per-request timestamp, so compare everything else exactly
     # and then validate the volatile field separately.
     readiness = payload.pop("runnerReadiness")
+    admission = payload.pop("submissionReadiness")
+    assert set(admission) == {"busy", "blockingJobs", "liveExecution", "maintenanceOperationId"}
+    assert payload.pop("supportedMaintenanceActions") == ["release-cleaned", "restore-and-release"]
     identity = payload.pop("implementationIdentity")
     assert identity["available"] is True
     assert set(identity["components"]) == {"controller", "evaluationCore"}
@@ -28,6 +32,13 @@ def test_health_reports_controller_identity():
         "contractSetHash": compute_contract_set_hash(),
         "supportedEvaluationModes": ["build-and-run", "build-only"],
         "supportedJobKinds": ["comparison", "source-preflight"],
+        "supportedComparisonManifestVersions": ["1.0", "1.1"],
+        "supportedSourcePreflightManifestVersions": ["1.0", "1.1"],
+        "supportedArtifactReadinessVersions": ["1.0"],
+        "supportedRawStreamCaptureVersions": ["1.0"],
+        "supportedBuildValidations": ["powershell-parser:1.0"],
+        "supportedOracleConsumptionVersions": ["1.0"],
+        "acceptedClassifierSha256": sorted(SANCTIONED_CLASSIFIER_SHA256),
         "runnerMode": "mock",
         "ready": True,
         "comparison": {
